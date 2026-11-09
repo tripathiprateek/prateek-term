@@ -1848,7 +1848,7 @@ function toggleGroupCollapsed(groupId) {
   }
 
   renderTabBar();
-  saveSessionSync(buildSessionData());
+  try { window.terminalAPI.saveSessionSync(buildSessionData()); } catch { /* non-critical */ }
 }
 
 function closeTab(tabId) {

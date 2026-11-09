@@ -21,6 +21,7 @@
 const fs = require('fs');
 const path = require('path');
 const mainSource = fs.readFileSync(path.resolve(__dirname, '../../src/main/main.js'), 'utf8');
+const appSource = fs.readFileSync(path.resolve(__dirname, '../../src/renderer/js/app.js'), 'utf8');
 
 const handler = (channel) => {
   const m = mainSource.match(
@@ -89,9 +90,6 @@ describe('only the primary window writes session.json', () => {
 });
 
 describe('the primary window keeps working', () => {
-  const appSource = fs.readFileSync(
-    path.resolve(__dirname, '../../src/renderer/js/app.js'), 'utf8');
-
   test('beforeunload still clears when the last tab is gone', () => {
     // The fix must not cost a real "I closed everything" clear, or a cleared
     // session reopens on next launch.
@@ -100,5 +98,30 @@ describe('the primary window keeps working', () => {
     expect(unload[0]).toMatch(/state\.tabs\.length > 0/);
     expect(unload[0]).toMatch(/saveSessionSync\(buildSessionData\(\)\)/);
     expect(unload[0]).toMatch(/clearSession\(\)/);
+  });
+});
+
+describe('every saveSessionSync call goes through the preload bridge', () => {
+  // preload.js exposes saveSessionSync only on window.terminalAPI, and app.js
+  // is a classic script with no local binding of that name. A bare
+  // `saveSessionSync(...)` therefore throws a ReferenceError at the point the
+  // UI has ALREADY been redrawn: the change shows on screen, is never written
+  // to session.json, and the throw escapes the click handler. eslint's
+  // no-undef is off in this repo, so nothing else catches it.
+  //
+  // Asserted over the whole file rather than one call site, because the bug
+  // is a typo class, not a line.
+  test('no bare saveSessionSync( call survives in app.js', () => {
+    const bare = appSource
+      .split('\n')
+      .map((line, i) => `${i + 1}: ${line.trim()}`)
+      .filter((line) => /(^|[^.\w])saveSessionSync\s*\(/.test(line.replace(/^\d+: /, '')));
+    expect(bare).toEqual([]);
+  });
+
+  test('the call sites that do exist are real, so the check above can fail', () => {
+    // A rename that made every match vanish would turn the test above into a
+    // tautology. Pin that the qualified form is actually present.
+    expect(appSource).toMatch(/window\.terminalAPI\.saveSessionSync\(/);
   });
 });
