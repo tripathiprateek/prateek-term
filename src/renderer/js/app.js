@@ -5489,7 +5489,21 @@ function setSettingsStatus(msg, isError = false) {
   el.className = 'settings-status' + (isError ? ' error' : '');
 }
 
+async function updateMcpServerInfo() {
+  // Which server file clients launch and whether it is this build's. Independent of whether
+  // the bridge is enabled — it describes a file on disk, so it shows either way.
+  const el = document.getElementById('mcp-server-info');
+  if (!el) return;
+  try {
+    const status = await window.terminalAPI.mcpStatus();
+    el.textContent = status.server ? status.server.summary : '';
+  } catch {
+    el.textContent = '';
+  }
+}
+
 async function updateMcpStatusBadge(enabled) {
+  updateMcpServerInfo();
   const badge = document.getElementById('mcp-status-badge');
   if (!badge) return;
   if (!enabled) {

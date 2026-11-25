@@ -23,6 +23,7 @@ const http  = require('http');
 const path  = require('path');
 const fs    = require('fs');
 const os    = require('os');
+const crypto = require('crypto');
 
 const PORT             = parseInt(process.env.PRATEEK_TERM_PORT || '29419', 10);
 
@@ -39,6 +40,48 @@ function getTokenPath() {
 }
 const TOKEN_PATH        = getTokenPath();
 const TOKEN_PATH_LEGACY = path.join(os.homedir(), '.prateek-term.mcp-token');
+
+// ── Self-staleness ───────────────────────────────────────────────────────────
+// This process is spawned by the MCP client (Claude Desktop, Claude Code, …), never
+// by Prateek-Term, so quitting and relaunching the app does NOT refresh it — it goes
+// on serving whatever code it loaded at spawn. `mcp:register` rewrites this file on
+// upgrade (main.js:1191), so a fix can be installed and still invisible for days:
+// the "deployed copy goes stale" trap in docs/mcp.md §5.3. One bug report was chased
+// for a full round-trip against a server that had already been fixed on disk.
+//
+// ponytail: one stat per tool call, and a read + hash only once the mtime has moved. No
+// watcher, no timer, no version handshake.
+function selfMtimeMs() {
+  try { return fs.statSync(__filename).mtimeMs; } catch { return null; }
+}
+const SELF_MTIME_MS = selfMtimeMs();
+
+// This server's version: a content hash of its own file, read once at load so it names
+// the code actually running, not whatever is on disk by the time someone asks.
+// Prateek-Term computes the same hash over the bundled copy (src/main/mcp-deploy.js) and
+// refreshes the deployed file when they differ. Deployed alone, so it cannot require that
+// module — tests/unit/mcp-server-version.test.js pins the two formulas together.
+function selfVersion() {
+  try { return crypto.createHash('sha256').update(fs.readFileSync(__filename)).digest('hex').slice(0, 12); }
+  catch { return 'unknown'; }
+}
+const SERVER_VERSION = selfVersion();
+
+/**
+ * True once this file's CONTENTS have changed underneath the running process.
+ *
+ * An mtime that moved is only the cue to look. The Register button re-copies server.js
+ * unconditionally, which moves the mtime and not one byte; treating that as an update would
+ * make every running server drop a call and exit for nothing — and, for a client that does
+ * not restart stdio servers, lose the connection. So the bytes are compared, via the same
+ * hash that names this server's version. An unreadable file counts as unchanged.
+ */
+function selfIsStale() {
+  const now = selfMtimeMs();
+  if (SELF_MTIME_MS === null || now === null || now === SELF_MTIME_MS) return false;
+  const v = selfVersion();
+  return v !== 'unknown' && v !== SERVER_VERSION;
+}
 
 // ── Bridge HTTP client ───────────────────────────────────────────────────────
 
@@ -126,7 +169,7 @@ function jsonResult(obj) {
 // ── MCP Server ───────────────────────────────────────────────────────────────
 
 const server = new Server(
-  { name: 'prateek-term', version: '1.0.0' },
+  { name: 'prateek-term', version: SERVER_VERSION },
   {
     capabilities: {
       tools: {},
@@ -292,8 +335,34 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 
 // ── Tool call handler ────────────────────────────────────────────────────────
 
+// Tool calls being served right now. run_command can wait up to 120s and upload/download up
+// to 300s, so "the file changed" must never become "kill whatever is running".
+let inFlight = 0;
+
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  inFlight += 1;
+  try { return await handleToolCall(request); } finally { inFlight -= 1; }
+});
+
+async function handleToolCall(request) {
   const { name, arguments: args = {} } = request.params;
+
+  // Replaced on disk? Answer first, then step aside so the client respawns us with
+  // the new code. Exiting before replying would reach the caller as a bare transport
+  // error with nothing to act on, which is the failure this whole check exists to end.
+  // Only when this is the sole call in flight: an agent polling get_status while a long
+  // run_command is waiting must not take the long call down with it. The exit itself waits
+  // for the server to go idle for the same reason.
+  if (inFlight === 1 && selfIsStale()) {
+    setTimeout(function exitWhenIdle() {
+      if (inFlight === 0) process.exit(0);
+      else setTimeout(exitWhenIdle, 250);
+    }, 250);
+    return {
+      content: [{ type: 'text', text: 'Error: the prateek-term MCP server was updated on disk, so this process is exiting to load the new code. Re-run the call. If your client does not reconnect on its own, restart it.' }],
+      isError: true,
+    };
+  }
 
   // Validate session_id for tools that use it — prevent path traversal in URL construction.
   //
@@ -447,7 +516,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   } catch (err) {
     return { content: [{ type: 'text', text: `Error: ${err.message}` }], isError: true };
   }
-});
+}
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 
@@ -455,7 +524,7 @@ async function main() {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   // Log to stderr (stdout is reserved for MCP JSON-RPC)
-  process.stderr.write('[prateek-term MCP] ready\n');
+  process.stderr.write(`[prateek-term MCP] ready (version ${SERVER_VERSION})\n`);
 }
 
 main().catch((err) => {
