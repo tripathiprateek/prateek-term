@@ -62,7 +62,12 @@ No plugins. No wrappers. Built in.
 
 ### MCP for AI Agents
 
-13 tools available over stdio transport:
+AI clients speak stdio to a small standalone server, which talks to a
+localhost-only HTTP bridge inside the running app — so your credentials never
+leave Prateek-Term. Architecture, security model and deployment are documented
+in **[docs/mcp.md](docs/mcp.md)**.
+
+13 tools:
 
 | Tool | Description |
 |------|-------------|
@@ -189,6 +194,13 @@ After install you can register the OS integration ("Open in Prateek-Term") from 
 
 That's it. Claude can now connect to profiles with AI access enabled.
 
+> **After upgrading, no re-registration is needed.** The MCP server runs from a copy
+> outside the app bundle; launching a new build refreshes that copy, and a running
+> server steps aside on its next call so a client that restarts it picks up the new
+> code. Reconnect or restart your AI client if it does not, or if a server that
+> predates this behaviour is still running — see
+> [docs/mcp.md §5.3](docs/mcp.md#53-the-deployed-copy-and-how-it-stays-current).
+
 ### Example: AI-driven SSH session
 
 ```
@@ -206,7 +218,7 @@ Claude: "Connect to my staging server and check disk usage"
 ```bash
 npm install          # install dependencies
 npm start            # run in development mode
-npm test             # run test suite (879 tests)
+npm test             # run test suite (1119 tests, 67 suites)
 npm run lint         # lint source
 ```
 

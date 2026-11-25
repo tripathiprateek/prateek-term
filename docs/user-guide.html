@@ -1669,7 +1669,7 @@
           <li><span class="step-num">2</span><strong>Default Shell</strong> — which shell new local tabs open, chosen from the shells actually installed on this machine. <em>System default</em> follows your login shell (<code style="font-family:'SF Mono','Fira Code',monospace;">$SHELL</code>). Tabs already open keep the shell they started with.</li>
           <li><span class="step-num">3</span><strong>Updates</strong> — which releases you are notified about. <em>Automatic</em> follows release candidates only if you are already running one, so installing an RC opts you in and you still get the final release when it ships. Or pin to <em>Stable only</em> / <em>Include release candidates</em>.</li>
           <li><span class="step-num">4</span><strong>Connection Storage</strong> — change where profiles are saved (e.g. to a Dropbox/iCloud folder for sync). Existing hosts are migrated automatically.</li>
-          <li><span class="step-num">5</span><strong>Debug Logging</strong> — enable to capture a rotating log file for bug reports; the log viewer offers Copy, Rotate, Clear, and reveal-in-file-manager.</li>
+          <li><span class="step-num">5</span><strong>Debug Logging</strong> — enable to capture a rotating log file for bug reports; the log viewer offers Copy, Rotate, Clear, and reveal-in-file-manager. Passwords embedded in jump-host commands are redacted as the log is written, so a log is safe to hand over.</li>
         </ul>
         <div class="tip" style="margin-top:14px;">
           <span class="tip-icon">⌨️</span>
@@ -1854,12 +1854,12 @@
     <div class="feature-card">
       <div class="feature-desc" style="padding:20px 24px 24px;">
         <h3>Under the hood</h3>
-        <p style="margin-bottom:14px;">Recent improvements to the MCP bridge that make AI-driven workflows more robust:</p>
+        <p style="margin-bottom:14px;">Recent improvements to the MCP bridge that make AI-driven workflows more robust. For the full architecture, security model and deployment details, see <code>docs/mcp.md</code> in the repository:</p>
         <ul class="steps">
-          <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>connect</strong> verifies the remote hostname and returns it in the response, so the agent can confirm it reached the right host.</li>
+          <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>connect</strong> probes the remote hostname so the agent can confirm it reached the right host. If the hostname cannot be read it returns a <code style="color:#f9e2af;">warning</code> rather than guessing, and if the session actually landed on your own machine the connect <strong>fails</strong> — a local shell can never be mistaken for a successful connection to a device.</li>
           <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>run_command</strong> detects blocking prompts (password, yes/no) and returns a <code style="color:#f9e2af;">waiting_for_input</code> status instead of timing out.</li>
-          <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>get_status</strong> reports session state: <code style="color:#f9e2af;">idle</code>, <code style="color:#a6e3a1;">running_command</code>, <code style="color:#cba6f7;">waiting_for_input</code>, or <code style="color:#f38ba8;">disconnected</code>.</li>
-          <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>upload_file</strong> and <strong>download_file</strong> transfer files via SCP using the saved profile credentials.</li>
+          <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>get_status</strong> reports session state: <code style="color:#f9e2af;">idle</code>, <code style="color:#a6e3a1;">running_command</code>, <code style="color:#cba6f7;">waiting_for_input</code>, <code style="color:#f9e2af;">busy</code>, or <code style="color:#f38ba8;">disconnected</code>.</li>
+          <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>upload_file</strong> and <strong>download_file</strong> transfer files via SCP using the saved profile credentials. Success is judged on scp’s exit code, never on what the remote printed — a device whose login shell emits a warning is no longer reported as a failed transfer, and a genuine failure now carries scp’s own message instead of a bare status code.</li>
           <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>send_input</strong> delivers raw bytes directly to the PTY for reliable prompt handling.</li>
           <li><span class="step-num" style="background:rgba(203,166,247,0.15); border-color:rgba(203,166,247,0.3); color:#cba6f7;">&#10003;</span><strong>Path safety</strong> — local file paths for transfers are restricted to your home directory and the system temp directory to prevent unintended access.</li>
         </ul>
@@ -1917,7 +1917,8 @@
       </div>
       <div class="feature-desc">
         <h3>Automatic restore on launch</h3>
-        <p>All tabs — local and SSH — are saved on quit and reopen automatically. Local shells restore scrollback history (last 300 lines) and reopen in the same working directory. SSH and Telnet tabs reconnect to the same profile.</p>
+        <p>Tabs in the main window — local and SSH — are saved on quit and reopen automatically. Local shells restore scrollback history (last 300 lines) and reopen in the same working directory. SSH and Telnet tabs reconnect to the same profile.</p>
+        <p style="margin-top:10px;"><strong>Multi-window:</strong> the session file belongs to the main window alone, so tabs torn off into a separate window are not saved. This is deliberate — when every window wrote the file, whichever closed last silently overwrote the rest, and closing an empty detached window erased the whole saved session.</p>
         <ul class="steps">
           <li><span class="step-num">1</span>Open any tabs (local or SSH).</li>
           <li><span class="step-num">2</span>Quit Prateek-Term (<kbd>⌘Q</kbd>).</li>
@@ -1951,7 +1952,7 @@
         </div>
         <div class="tip">
           <span class="tip-icon">&#128196;</span>
-          <p><strong>Storage location:</strong> Session data is stored as <code style="color:var(--accent); font-family:'SF Mono','Fira Code',monospace;">session.json</code> in the app's user-data folder — macOS <code>~/Library/Application Support/Prateek-Term/</code>, Windows <code>%APPDATA%\Prateek-Term\</code>, Linux <code>~/.config/Prateek-Term/</code>. To clear the saved session, close all tabs before quitting — an empty tab state means nothing is saved.</p>
+          <p><strong>Storage location:</strong> Session data is stored as <code style="color:var(--accent); font-family:'SF Mono','Fira Code',monospace;">session.json</code> in the app's user-data folder — macOS <code>~/Library/Application Support/Prateek-Term/</code>, Windows <code>%APPDATA%\Prateek-Term\</code>, Linux <code>~/.config/Prateek-Term/</code>. To clear the saved session, close all tabs in the main window before quitting — an empty tab state means nothing is saved. Closing a torn-off window never clears it.</p>
         </div>
       </div>
     </div>

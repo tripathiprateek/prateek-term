@@ -14,9 +14,9 @@ npm start
 ## Development
 
 - **Run**: `npm start`
-- **Test**: `npm test` (175 tests across 10 suites)
+- **Test**: `npm test` (1119 tests across 67 suites)
 - **Lint**: `npm run lint`
-- **Build**: `npm run dist:arm64`
+- **Build**: `npm run dist:arm64` (macOS; `dist:win` / `dist:linux` for the others, `pack` for an unpacked local build)
 
 ## Code Style
 
@@ -24,6 +24,7 @@ npm start
 - Electron main/renderer process split
 - xterm.js for terminal rendering
 - node-pty for PTY management
+- MCP support is split between `src/mcp/server.js` (stdio server) and `src/main/http-bridge.js` (in-app HTTP bridge) — see [docs/mcp.md](docs/mcp.md)
 
 ## Pull Requests
 
