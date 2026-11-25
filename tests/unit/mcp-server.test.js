@@ -67,8 +67,19 @@ describe('mcp/server.js — source contracts', () => {
     expect(toolMatches).toHaveLength(expectedTools.length);
   });
 
-  test('session_id is validated with numeric regex to prevent path traversal', () => {
-    expect(source).toContain('/^\\d+$/.test');
+  test('session_id is validated to prevent path traversal', () => {
+    // Pins the property, not the spelling. This test used to assert the literal
+    // `/^\d+$/`, which locked in a digits-only rule that rejected every serial
+    // session id — so the one test covering the guard made the fix fail instead of
+    // catching the bug. Behavioural coverage lives in mcp-session-id-guard.test.js.
+    const line = source.split('\n').find((l) => l.includes('.test(String(args.session_id'));
+    expect(line).toBeDefined();
+    const m = /!(\/.+?\/)\.test\(/.exec(line);
+    expect(m).not.toBeNull();
+    const re = new RegExp(m[1].slice(1, -1));
+    expect(re.test('../profiles')).toBe(false);
+    expect(re.test('a/b')).toBe(false);
+    expect(re.test('12')).toBe(true);
   });
 
   test('timeout_ms is clamped with Math.max and Math.min in run_command handler', () => {

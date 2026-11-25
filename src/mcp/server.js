@@ -295,11 +295,25 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args = {} } = request.params;
 
-  // Validate session_id for tools that use it — prevent path traversal in URL construction
+  // Validate session_id for tools that use it — prevent path traversal in URL construction.
+  //
+  // The bridge mints two id shapes: numeric PTY ids ("12") and serial ids
+  // ("serial-mcp-1795283851368", main.js:2183). A digits-only rule rejected every serial
+  // session, so connect and list_sessions advertised an id that no per-session tool would
+  // accept — reported as "connect opens a session every other tool says is not found".
+  //
+  // The guard also runs when session_id is ABSENT. Skipping it then (the old
+  // `&& args.session_id`) let `undefined` reach the bridge as a literal path segment, and
+  // the 404 that came back blamed the session for what was really a missing argument.
+  //
+  // ponytail: one character-class check covers both id shapes and still bars "/" and ".".
   const SESSION_TOOLS = ['run_command', 'send_input', 'read_output', 'disconnect', 'get_status'];
-  if (SESSION_TOOLS.includes(name) && args.session_id) {
-    if (!/^\d+$/.test(String(args.session_id))) {
-      return { content: [{ type: 'text', text: 'Error: session_id must be a numeric string' }], isError: true };
+  if (SESSION_TOOLS.includes(name)) {
+    if (!/^[A-Za-z0-9_-]+$/.test(String(args.session_id ?? ''))) {
+      return {
+        content: [{ type: 'text', text: `Error: session_id must be an id returned by connect or list_sessions — got ${JSON.stringify(args.session_id)}` }],
+        isError: true,
+      };
     }
   }
 
