@@ -19,9 +19,9 @@
 const fs   = require('fs');
 const path = require('path');
 
-// The real implementation — the MCP bridge uses this directly, and the
-// renderer mirrors it (renderer code cannot require main-process modules).
-const { buildPasswordQueue, answerPasswordPrompt: answer } =
+// The only implementation. Main builds and answers the queue for window tabs
+// and MCP sessions alike; the renderer holds no passwords and no copy of this.
+const { buildPasswordQueue, answerPasswordPrompt: answer, withStoredSecrets } =
   require('../../src/main/ssh-utils');
 
 const G526 = {
@@ -92,6 +92,19 @@ describe('answering the prompts', () => {
     expect(answer(q, 'Password: ')).toBe('TARGETPW');
   });
 
+  test('the single-hop guess only answers a bare "Password:" line, never sudo or passwd', () => {
+    // A queue still armed after login (key auth accepted, a prompt regex the
+    // renderer does not recognise) must not hand the SSH password to sudo.
+    for (const prompt of ['[sudo] password for root: ', 'Current password: ', 'Enter new UNIX password: ',
+      'Last login: change your password\r\nroot@ntc-502:~# ']) {
+      const q = buildPasswordQueue({ ...G526, proxyEnabled: false });
+      expect(answer(q, prompt)).toBeNull();
+      expect(q).toHaveLength(1);
+    }
+    const q = buildPasswordQueue({ ...G526, proxyEnabled: false });
+    expect(answer(q, 'Warning: Permanently added host.\r\nPassword: ')).toBe('TARGETPW');
+  });
+
   test('an unrecognised prompt on a MULTI-hop connection sends nothing', () => {
     // Guessing here is what caused the wrong secret to go to the wrong host.
     const q = buildPasswordQueue(G526);
@@ -106,23 +119,95 @@ describe('answering the prompts', () => {
   });
 });
 
-describe('renderer source contract', () => {
+describe('renderer source contract: it holds no passwords', () => {
+  // Main types saved passwords (session-manager armPasswords) so a browser
+  // renderer never has to receive them. The renderer keeps only a flag.
   const app = fs.readFileSync(path.join(__dirname, '../../src/renderer/js/app.js'), 'utf8');
 
-  test('the renderer builds a queue, not a single password', () => {
-    expect(app).toContain('function buildPasswordQueue(cp)');
-    expect(app).not.toContain('_pendingPassword');
+  test('no copy of the queue and nothing that types a password', () => {
+    expect(app).not.toContain('function buildPasswordQueue');
+    expect(app).not.toMatch(/_pwdQueue|_pwdBuf|_pendingPassword/);
+    expect(app).not.toMatch(/\.password \+ '\\r'/);
   });
 
-  test('it matches the prompt against the host it belongs to', () => {
-    const m = app.match(/tab\._pwdBuf = \(\(tab\._pwdBuf[\s\S]{0,800}/);
-    expect(m).not.toBeNull();
-    expect(m[0]).toContain('tab._pwdBuf.includes(e.who)');
-    expect(m[0]).toContain('tab._pwdQueue.length === 1');   // single-hop fallback
+  test('it tells main which stored profile to type for, and learns when auth is over', () => {
+    // Both spawn paths: a new tab and a reconnect.
+    expect(app.match(/profileId: [^\n]*connectionProfile\.id/g)).toHaveLength(2);
+    expect(app).toMatch(/tab\._authPending = !!result\.authPending/);
+    expect(app).toContain('window.terminalAPI.onTerminalAuth(');
   });
 
-  test('OSC injection waits until every password is answered', () => {
-    expect(app).toContain('if (tab._pwdQueue && tab._pwdQueue.length) return;');
+  test('OSC injection waits until authentication is over', () => {
+    expect(app).toContain('if (tab._authPending) return;');
+  });
+
+  test('a torn-off tab keeps waiting if main is still authenticating', () => {
+    expect(app).toMatch(/tab\._authPending = !!\(adopted && adopted\.authPending\)/);
+  });
+});
+
+describe('stored secrets fill in what the browser never holds', () => {
+  const stored = { ...G526 };
+  const fromBrowser = { ...G526, password: '', proxyPassword: '' };
+
+  test('missing passwords come from the stored profile', () => {
+    const merged = withStoredSecrets(fromBrowser, stored);
+    expect(buildPasswordQueue(merged).map((e) => e.password)).toEqual(['JUMPPW', 'TARGETPW']);
+  });
+
+  test('a password typed into the form for this connection wins over the stored one', () => {
+    const merged = withStoredSecrets({ ...fromBrowser, password: 'JUST-TYPED' }, stored);
+    expect(merged.password).toBe('JUST-TYPED');
+    expect(merged.proxyPassword).toBe('JUMPPW');
+  });
+
+  test('a stored password is never filled in for a different host, port or user', () => {
+    // profileId and the profile both come from the renderer — a browser, in the
+    // web client. Pointing a real id at another host must not exfiltrate the
+    // stored secret, and neither may editing a profile's host and connecting.
+    for (const other of [{ host: 'evil.example' }, { username: 'admin' }, { port: 2222 }]) {
+      const merged = withStoredSecrets({ ...fromBrowser, ...other }, stored);
+      expect(merged.password).toBeFalsy();
+      expect(buildPasswordQueue(merged).map((e) => e.kind)).not.toContain('target');
+    }
+  });
+
+  test('the jump password is only filled in for the same jump host and user', () => {
+    expect(withStoredSecrets({ ...fromBrowser, proxyHost: 'evil.example' }, stored).proxyPassword).toBeFalsy();
+    expect(withStoredSecrets({ ...fromBrowser, proxyUsername: 'admin' }, stored).proxyPassword).toBeFalsy();
+    expect(withStoredSecrets(fromBrowser, stored).proxyPassword).toBe('JUMPPW');
+  });
+
+  test('no stored profile (a quick connect): the passed profile is used as-is', () => {
+    expect(withStoredSecrets(G526, null)).toEqual(G526);
+    expect(withStoredSecrets(null, stored)).toBeNull();
+  });
+
+  test('it never mutates either profile', () => {
+    const a = { ...fromBrowser };
+    const b = { ...stored };
+    withStoredSecrets(a, b);
+    expect(a).toEqual(fromBrowser);
+    expect(b).toEqual(stored);
+  });
+});
+
+describe('window tabs: main builds the queue from the stored profile', () => {
+  const main = fs.readFileSync(path.join(__dirname, '../../src/main/main.js'), 'utf8');
+  const preload = fs.readFileSync(path.join(__dirname, '../../src/main/preload.js'), 'utf8');
+
+  test('terminal:create looks the profile up by id and arms the session', () => {
+    const create = main.match(/ipcMain\.handle\('terminal:create'[\s\S]{0,800}?\n\}\);/);
+    expect(create).not.toBeNull();
+    expect(create[0]).toMatch(/passwordQueueFor\(options\.connectionProfile, options\.profileId\)/);
+    expect(create[0]).toMatch(/authPending:/);
+    expect(main).toMatch(/function passwordQueueFor[\s\S]{0,400}withStoredSecrets\(/);
+  });
+
+  test('the renderer\'s "shell prompt reached" signal disarms the session', () => {
+    expect(main).toMatch(/ipcMain\.on\('terminal:auth-done',[^\n]*sessions\.endAuth\(id\)/);
+    expect(preload).toMatch(/endAuth:[^\n]*'terminal:auth-done'/);
+    expect(preload).toMatch(/onTerminalAuth:[\s\S]{0,200}'terminal:auth'/);
   });
 });
 
@@ -148,14 +233,13 @@ describe('the MCP bridge uses the same queue, not its own single password', () =
     expect(main).toContain('answerPasswordPrompt(pwdQueue, pwdBuf)');
   });
 
-  test('the renderer mirror agrees with ssh-utils on the same profile', () => {
-    // Both must queue the same hosts in the same order, or UI tabs and MCP
-    // sessions would behave differently.
+  test('window tabs and MCP sessions share one queue builder, so they cannot drift', () => {
+    // There used to be a renderer mirror of buildPasswordQueue; it is gone, and
+    // both paths in main call the ssh-utils one.
     expect(buildPasswordQueue(G526).map((e) => e.who))
       .toEqual(['pi@192.168.1.68', 'root@192.168.2.140']);
-    const app = read('src/renderer/js/app.js');
-    expect(app).toContain('function buildPasswordQueue(cp)');
-    expect(app).toContain('cp.proxyEnabled && cp.proxyPassword && cp.proxyHost');
+    expect(read('src/renderer/js/app.js')).not.toContain('function buildPasswordQueue');
+    expect(read('src/main/main.js').match(/buildPasswordQueue\(/g).length).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -225,18 +309,19 @@ describe('a hop answered out-of-band never strands the queue', () => {
 describe('renderer: reaching a shell prompt ends authentication', () => {
   const app = fs.readFileSync(path.join(__dirname, '../../src/renderer/js/app.js'), 'utf8');
 
-  test('the OSC gate cannot be blocked forever by a stranded entry', () => {
+  test('the OSC gate cannot be blocked forever: a shell prompt ends auth and disarms main', () => {
     // Password prompts end in ':' so they never match the shell-prompt regex —
-    // an interactive prompt therefore proves auth is done and the queue is moot.
+    // an interactive prompt therefore proves auth is done. Main is told, so a
+    // stranded entry (sshpass answered the jump hop) can never be typed later.
     const fn = app.match(/function maybeFireOscInjection\(tab, data\)[\s\S]{0,2600}/);
     expect(fn).not.toBeNull();
-    expect(fn[0]).toMatch(/if \(atPrompt && tab\._pwdQueue && tab\._pwdQueue\.length\) tab\._pwdQueue = \[\];/);
+    expect(fn[0]).toMatch(/if \(atPrompt && tab\._authPending\) \{\s*tab\._authPending = false;\s*window\.terminalAPI\.endAuth\(tab\.ptyId\);/);
   });
 
-  test('the queue is emptied BEFORE the gate that reads its length', () => {
+  test('auth is ended BEFORE the gate that reads it', () => {
     const fn = app.match(/function maybeFireOscInjection\(tab, data\)[\s\S]{0,2600}/)[0];
-    const clear = fn.indexOf('tab._pwdQueue = []');
-    const gate  = fn.indexOf('if (tab._pwdQueue && tab._pwdQueue.length) return;');
+    const clear = fn.indexOf('tab._authPending = false');
+    const gate  = fn.indexOf('if (tab._authPending) return;');
     expect(clear).toBeGreaterThan(-1);   // not vacuous: both must be present
     expect(gate).toBeGreaterThan(-1);
     expect(clear).toBeLessThan(gate);

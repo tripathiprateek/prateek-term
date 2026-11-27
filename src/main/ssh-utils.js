@@ -700,6 +700,30 @@ function buildPasswordQueue(profile) {
 }
 
 /**
+ * Fill in the passwords a renderer does not hold from the stored profile, so a
+ * browser never has to receive a saved secret. A password typed into the form
+ * for this connection wins; the stored one fills any gap. Neither argument is
+ * modified.
+ */
+function withStoredSecrets(passed, stored) {
+  if (!passed) return null;
+  if (!stored) return { ...passed };
+  // The id and the profile both come from the renderer — a browser, in the web
+  // client. Only fill a secret in for the exact host, port and user it was saved
+  // for, or a real id pointed at another host would hand that host the password.
+  const port = (p) => Number(p || 22);
+  const sameTarget = passed.host === stored.host && (passed.username || '') === (stored.username || '')
+    && port(passed.port) === port(stored.port);
+  const sameJump = passed.proxyHost === stored.proxyHost && (passed.proxyUsername || '') === (stored.proxyUsername || '')
+    && port(passed.proxyPort) === port(stored.proxyPort);
+  return {
+    ...passed,
+    password: passed.password || (sameTarget ? stored.password : undefined),
+    proxyPassword: passed.proxyPassword || (sameJump ? stored.proxyPassword : undefined),
+  };
+}
+
+/**
  * Pick the queued password that answers this prompt, removing it from the queue.
  * Returns null when nothing matches — on a multi-hop connection that is
  * deliberate: guessing is what sent the wrong secret to the wrong host.
@@ -713,7 +737,10 @@ function answerPasswordPrompt(queue, buffer) {
   // the ProxyCommand's own PTY, so an unmatched proxy entry means "already done",
   // not "this prompt is probably it". Guessing there would type the jump host's
   // password into whatever asked, including an already-logged-in target shell.
-  if (i === -1 && queue.length === 1 && queue[0].kind !== 'proxy') i = 0;
+  // Only for a bare "Password:" line, though: "[sudo] password for root:" or
+  // "Current password:" after login must never get the SSH password.
+  if (i === -1 && queue.length === 1 && queue[0].kind !== 'proxy'
+    && /(?:^|[\r\n])\s*password:\s*$/i.test(String(buffer))) i = 0;
   if (i === -1) return null;
   // ssh authenticates hop by hop in queue order, so a prompt from hop i proves
   // every earlier hop is already through — answered out-of-band by sshpass and
@@ -754,6 +781,7 @@ module.exports = {
   sshErrorHint,
   buildPasswordQueue,
   answerPasswordPrompt,
+  withStoredSecrets,
   decodeJwtExp,
   wrapWithAskpass,
   findSshpass,

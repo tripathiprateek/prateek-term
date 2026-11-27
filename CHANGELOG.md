@@ -62,6 +62,7 @@ and embedded hardware.
 
 ### Changed
 
+- **Saved SSH passwords are now typed by the main process, not the window.** The window used to receive each profile's passwords and type them at the prompt itself. Main now looks the profile up by id, fills in any password the window did not send, and answers each `user@host's password:` prompt with that hop's own password, so a window (a browser, in the coming web client) never needs to hold one. The window still waits for authentication before injecting its cwd reporter, and tells main to stop the moment it sees a shell prompt.
 - **Terminal sessions moved out of `main.js` into `session-manager.js`**, with no change in behaviour. Which window owns a terminal, where its output goes, tab tear-off and window-close cleanup now live in one module with no Electron dependency, so a headless server can reuse them. Source-text tests that pinned this logic inside `main.js` became behaviour tests against the module.
 - **CI gained a release guard** — a tag is rejected unless it matches `package.json` and has the expected `vX.Y.Z[-rc.N]` shape, so a mistyped tag fails in seconds instead of publishing a mislabelled release. A `publish-managers` job then updates the Homebrew tap and Scoop bucket with the new version and checksums automatically.
 - Artifact filenames are deterministic and always arch-suffixed (electron-builder omits `-x64` by default, which all three installers depend on).

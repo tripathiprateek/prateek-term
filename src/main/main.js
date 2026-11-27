@@ -46,6 +46,7 @@ const {
   sshErrorHint,
   buildPasswordQueue,
   answerPasswordPrompt,
+  withStoredSecrets,
 } = require('./ssh-utils');
 
 // Per-OS resolvers (shell, browser/binary discovery, config paths, agent socket).
@@ -873,12 +874,24 @@ function findShell() {
   return platform.findShell();
 }
 
+/**
+ * Saved passwords for a window tab's SSH connection, typed by main so the
+ * renderer — a browser, in the web client — never has to hold them. A password
+ * the renderer did not send is filled in from the stored profile, by id.
+ */
+function passwordQueueFor(passed, profileId) {
+  if (!passed) return [];
+  const stored = profileId ? loadProfiles().find((p) => p.id === profileId) : null;
+  return buildPasswordQueue(withStoredSecrets(passed, stored));
+}
+
 ipcMain.handle('terminal:create', (event, options = {}) => {
   // The creating window owns the terminal, so a torn-off window never receives
   // another window's output. Spawn rules and ownership: session-manager.js.
-  const spec = resolveSpawn(options, { platform, log: dbgLog });
+  const passwordQueue = passwordQueueFor(options.connectionProfile, options.profileId);
+  const spec = { ...resolveSpawn(options, { platform, log: dbgLog }), passwordQueue };
   const id = sessions.create(event.sender, spec);
-  return { id, debugCmd: displayCommand(spec.shell, spec.args) };
+  return { id, debugCmd: displayCommand(spec.shell, spec.args), authPending: passwordQueue.length > 0 };
 });
 
 // Re-route terminal data to the new owner window (used by tab tear-off)
@@ -891,6 +904,8 @@ ipcMain.on('terminal:release', (event, { id }) => sessions.release(id));
 ipcMain.on('terminal:input', (event, { id, data }) => sessions.input(id, data));
 ipcMain.on('terminal:resize', (event, { id, cols, rows }) => sessions.resize(id, cols, rows));
 ipcMain.on('terminal:kill', (event, { id }) => sessions.kill(id));
+// The renderer reached a shell prompt: authentication is over, disarm password typing.
+ipcMain.on('terminal:auth-done', (event, { id }) => sessions.endAuth(id));
 
 // ---------- Connection Protocol Handlers ----------
 // All command-building functions are imported from ./ssh-utils.js

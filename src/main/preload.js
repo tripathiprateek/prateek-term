@@ -29,6 +29,14 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   // Tear-off: the old window lets go so main holds the PTY's output
   // until the new window adopts it (see pty-handoff.js).
   releaseTerminal: (id) => ipcRenderer.send('terminal:release', { id }),
+  // Main types saved passwords. The renderer reports the shell prompt (auth is
+  // over, disarm) and hears when main has nothing left to type.
+  endAuth: (id) => ipcRenderer.send('terminal:auth-done', { id }),
+  onTerminalAuth: (callback) => {
+    const listener = (event, payload) => callback(payload);
+    ipcRenderer.on('terminal:auth', listener);
+    return () => ipcRenderer.removeListener('terminal:auth', listener);
+  },
   onTerminalData: (callback) => {
     const listener = (event, payload) => callback(payload);
     ipcRenderer.on('terminal:data', listener);

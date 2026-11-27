@@ -785,40 +785,6 @@ async function ensureCloudflareToken(profile) {
 }
 
 /**
- * The passwords this connection will be asked for, in the order ssh asks.
- *
- * A jump-host connection produces TWO prompts:
- *   pi@192.168.1.68's password:      <- the jump host
- *   root@192.168.2.140's password:   <- the target
- * The old auto-type held a single password and fired on the first thing
- * matching /password/i, so on a jump connection it typed the TARGET password
- * into the JUMP prompt — wrong secret, wrong host — and then had nothing left
- * for the target. ssh prints "user@host's password:", so each entry carries
- * the user@host it belongs to and only answers its own prompt.
- *
- * On macOS/Linux sshpass answers the jump prompt before it is ever displayed,
- * so that entry simply never matches. On Windows there is no sshpass, which is
- * why the jump prompt appears at all — and why queueing it makes password jump
- * hosts work there without sshpass.
- */
-function buildPasswordQueue(cp) {
-  if (!cp || cp.protocol !== 'ssh') return [];
-  const who = (user, host) => (user ? `${user}@${host}` : String(host || ''));
-  const q = [];
-  if (cp.proxyEnabled && cp.proxyPassword && cp.proxyHost) {
-    q.push({ who: who(cp.proxyUsername, cp.proxyHost), password: cp.proxyPassword, kind: 'proxy' });
-  }
-  // authType may be MISSING on profiles written before the auth-button fix;
-  // a stored password is itself proof of password auth.
-  const targetIsPassword = cp.authType === 'password'
-    || (cp.authType === undefined && !!cp.password);
-  if (targetIsPassword && cp.password && cp.host) {
-    q.push({ who: who(cp.username, cp.host), password: cp.password, kind: 'target' });
-  }
-  return q;
-}
-
-/**
  * Parse OSC 7 — the standard shell-to-terminal cwd report:
  *   ESC ] 7 ; file://hostname/absolute/path ESC \
  * zsh/fish emit it by default; bash/sh need PROMPT_COMMAND (auto-injected for
@@ -1157,6 +1123,10 @@ async function createTab(options = {}) {
       cols: term.cols,
       rows: term.rows,
       cwd: options.cwd || null,
+      // Main types any saved password, looked up from the stored profile by id,
+      // so this renderer never needs to hold one.
+      connectionProfile: options.connectionProfile || null,
+      profileId: options.connectionProfile ? options.connectionProfile.id : null,
     };
 
     if (shellCommand) {
@@ -1173,11 +1143,10 @@ async function createTab(options = {}) {
     const result = await window.terminalAPI.createTerminal(ptyOptions);
     tab.ptyId = result.id;
 
-    // Arm auto-type for SSH connections with a saved password.
-    // Cleared in onTerminalData after first use so it fires exactly once.
+    // Main types any saved password (session-manager armPasswords) and says
+    // whether authentication is still pending; the OSC 7 injection waits for it.
     const cp = options.connectionProfile;
-    tab._pwdQueue = buildPasswordQueue(cp);
-    tab._pwdBuf = '';
+    tab._authPending = !!result.authPending;
     // Cloudflare Access tab: capture a rolling output tail so a failed connect
     // can be translated into an actionable hint on exit.
     if (cp && cp.protocol === 'ssh' && cp.cloudflareAccess) tab._cfHost = cp.host;
@@ -2156,16 +2125,20 @@ function maybeFireOscInjection(tab, data) {
   const atPrompt = /[#$>%]\s*$/.test(clean);
 
   // An interactive prompt means authentication is over: password prompts end in
-  // ':' and can never match this regex. Anything still queued was answered
-  // out-of-band — on macOS/Linux sshpass answers the jump hop inside the
-  // ProxyCommand's own PTY, so that prompt never reaches us at all. Discard it.
-  // Leaving it queued is what broke drag-drop: the length gate below then
-  // returned on every chunk for the life of the tab, the cwd reporter was never
-  // injected, _remoteCwd stayed null and uploads fell back to the remote home.
-  if (atPrompt && tab._pwdQueue && tab._pwdQueue.length) tab._pwdQueue = [];
+  // ':' and can never match this regex. Anything main still has queued was
+  // answered out-of-band — on macOS/Linux sshpass answers the jump hop inside
+  // the ProxyCommand's own PTY, so that prompt never reaches us at all. Tell
+  // main to disarm, so a stored password can never be typed into this shell.
+  // Staying "pending" is what broke drag-drop: the gate below then returned on
+  // every chunk for the life of the tab, the cwd reporter was never injected,
+  // _remoteCwd stayed null and uploads fell back to the remote home.
+  if (atPrompt && tab._authPending) {
+    tab._authPending = false;
+    window.terminalAPI.endAuth(tab.ptyId);
+  }
 
-  // Password auto-type still pending → keep waiting, we're not at shell yet
-  if (tab._pwdQueue && tab._pwdQueue.length) return;   // still authenticating
+  // Main may still type a password → keep waiting, we're not at shell yet
+  if (tab._authPending) return;   // still authenticating
 
   if (atPrompt) {
     clearTimeout(tab._oscDebounceTimer);
@@ -2756,6 +2729,8 @@ async function reconnectTab(tab) {
         cols: tab.term.cols,
         rows: tab.term.rows,
         cwd:  tab.connectionProfile?.cwd || null,
+        connectionProfile: tab.connectionProfile || null,
+        profileId: tab.connectionProfile ? tab.connectionProfile.id : null,
       };
       if (shellCommand) {
         ptyOptions.shell         = shellCommand;
@@ -2765,9 +2740,8 @@ async function reconnectTab(tab) {
       }
       const result = await window.terminalAPI.createTerminal(ptyOptions);
       tab.ptyId = result.id;
-      // Re-arm auto-type on reconnect
-      tab._pwdQueue = buildPasswordQueue(tab.connectionProfile);
-      tab._pwdBuf = '';
+      // Main re-arms password typing for the new PTY; wait for it again.
+      tab._authPending = !!result.authPending;
       // Reset cwd-restore guard so reconnect can re-run it if needed
       tab._cwdRestoreFired = false;
       if (shellCommand && result.debugCmd) {
@@ -2851,34 +2825,17 @@ function flushPendingTerminalEvents(tab) {
 // ===== Terminal Data Listener =====
 
 function setupTerminalListeners() {
+  // Main finished (or stopped) typing saved passwords for this PTY.
+  window.terminalAPI.onTerminalAuth(({ id }) => {
+    const tab = state.tabs.find((t) => t.ptyId === id);
+    if (tab) tab._authPending = false;
+  });
+
   window.terminalAPI.onTerminalData(({ id, data }) => {
     const tab = state.tabs.find((t) => t.ptyId === id);
     if (tab) {
-      // Auto-type SSH password when server prompts for it.
-      // Uses a rolling 256-char buffer so "password" split across two PTY
-      // data chunks is still detected. Removes the entry immediately
-      // so the password is sent exactly once per connection.
-      if (tab._pwdQueue && tab._pwdQueue.length) {
-        tab._pwdBuf = ((tab._pwdBuf || '') + data).slice(-256);
-        if (/password/i.test(tab._pwdBuf)) {
-          // Answer the prompt that names THIS host. Falling back to the only
-          // remaining entry keeps single-hop connections working even if the
-          // server words its prompt differently.
-          let i = tab._pwdQueue.findIndex((e) => e.who && tab._pwdBuf.includes(e.who));
-          // Never guess for a jump hop — sshpass answers that one inside the
-          // ProxyCommand's own PTY, so an unmatched proxy entry means "already
-          // done", not "this prompt is probably it".
-          if (i === -1 && tab._pwdQueue.length === 1 && tab._pwdQueue[0].kind !== 'proxy') i = 0;
-          if (i !== -1) {
-            // A prompt from hop i proves every earlier hop is already through.
-            // Drop them with it — see answerPasswordPrompt in ssh-utils.js.
-            const entry = tab._pwdQueue.splice(0, i + 1)[i];
-            tab._pwdBuf = '';
-            // 300 ms: enough time for SSH to put the PTY in no-echo mode
-            setTimeout(() => window.terminalAPI.sendInput(id, entry.password + '\r'), 300);
-          }
-        }
-      }
+      // Saved passwords are typed by main (session-manager armPasswords), so
+      // this renderer never holds one.
 
       // Detect shell prompt → trigger OSC 7 reporter injection (SSH tabs).
       // Replaces the old setTimeout(1500) which fired too early on slow
@@ -3294,6 +3251,8 @@ async function adoptTab(tearOffData) {
   // Take ownership of the PTY — main process now routes data here and
   // replays anything it held while the PTY had no window.
   const adopted = await window.terminalAPI.adoptTerminal(ptyId);
+  // Main may still be typing a password for this PTY; wait for it here too.
+  tab._authPending = !!(adopted && adopted.authPending);
 
   // The PTY can be gone by now — it may have exited during the hand-off, or the
   // tab may already have been sitting on an exit banner when it was dragged.
