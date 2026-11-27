@@ -27,28 +27,23 @@ beforeAll(() => {
 });
 
 describe('UI-spawned PTYs are NOT exposed to MCP', () => {
-  test('terminals.set(id, term) block does not call bridge.ensureBuf', () => {
-    // Find the UI spawn block (after `terminals.set(id, term)`) and make sure
-    // it does not eagerly register the session with the MCP bridge.
-    const uiBlockMatch = mainSource.match(/terminals\.set\(id,\s*term\);[\s\S]{0,800}?term\.onData/);
-    expect(uiBlockMatch).toBeTruthy();
-    expect(uiBlockMatch[0]).not.toMatch(/bridge\.ensureBuf\(id\)/);
+  // Window tabs are spawned by session-manager.js, which has no handle on the
+  // bridge at all — the strongest form of "never registered". The MCP bridge's
+  // own sessions are spawned in main.js (spawnPtyForBridge, tested below).
+  const CORE_JS = path.resolve(__dirname, '../../src/main/session-manager.js');
+  let coreSource;
+  beforeAll(() => { coreSource = fs.readFileSync(CORE_JS, 'utf8'); });
+
+  test('the module that spawns window tabs cannot reach the bridge', () => {
+    expect(coreSource).not.toMatch(/http-bridge|bridge\.(ensureBuf|appendOutput)\(/);
   });
 
-  test('UI onData handler does not forward to bridge.appendOutput', () => {
-    // Extract the FIRST term.onData block (the UI-spawn one, near terminals.set).
-    // Use non-greedy up to the closing `});` of that specific onData block.
-    const uiBlockMatch = mainSource.match(
-      /terminals\.set\(id,\s*term\);[\s\S]*?term\.onData\(\(data\)\s*=>\s*\{[\s\S]*?\n\s{2}\}\);/
-    );
-    expect(uiBlockMatch).toBeTruthy();
-    // Match actual call (open paren), not the word in a comment.
-    expect(uiBlockMatch[0]).not.toMatch(/bridge\.appendOutput\(/);
+  test('main.js spawns window tabs only through the session manager', () => {
+    expect(mainSource).toMatch(/ipcMain\.handle\('terminal:create'[\s\S]{0,400}sessions\.create\(event\.sender, spec\)/);
   });
 
-  test('main.js documents why UI PTYs are not bridged (preserves reason on grep)', () => {
-    // Comment should explain the ownership model for future maintainers.
-    expect(mainSource).toMatch(/NOT auto-registered with the MCP bridge/);
+  test('the reason UI PTYs are not bridged is documented where they are spawned', () => {
+    expect(coreSource).toMatch(/NOT registered with the MCP bridge/);
   });
 });
 

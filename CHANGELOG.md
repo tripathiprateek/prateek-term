@@ -61,6 +61,7 @@ and embedded hardware.
 
 ### Changed
 
+- **Terminal sessions moved out of `main.js` into `session-manager.js`**, with no change in behaviour. Which window owns a terminal, where its output goes, tab tear-off and window-close cleanup now live in one module with no Electron dependency, so a headless server can reuse them. Source-text tests that pinned this logic inside `main.js` became behaviour tests against the module.
 - **CI gained a release guard** — a tag is rejected unless it matches `package.json` and has the expected `vX.Y.Z[-rc.N]` shape, so a mistyped tag fails in seconds instead of publishing a mislabelled release. A `publish-managers` job then updates the Homebrew tap and Scoop bucket with the new version and checksums automatically.
 - Artifact filenames are deterministic and always arch-suffixed (electron-builder omits `-x64` by default, which all three installers depend on).
 

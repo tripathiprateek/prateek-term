@@ -24,11 +24,14 @@ const path = require('path');
 
 const MAIN_JS = path.resolve(__dirname, '../../src/main/main.js');
 const APP_JS  = path.resolve(__dirname, '../../src/renderer/js/app.js');
-let mainSource, appSource;
+// PTY ownership and the tear-off hold moved here from main.js.
+const CORE_JS = path.resolve(__dirname, '../../src/main/session-manager.js');
+let mainSource, appSource, coreSource;
 
 beforeAll(() => {
   mainSource = fs.readFileSync(MAIN_JS, 'utf8');
   appSource  = fs.readFileSync(APP_JS,  'utf8');
+  coreSource = fs.readFileSync(CORE_JS, 'utf8');
 });
 
 // ---------------------------------------------------------------------------
@@ -278,25 +281,28 @@ describe('Tear-off hand-off preserves output emitted during the gap', () => {
 
   test('main holds the output instead of sending it to the window that let go', () => {
     expect(mainSource).toContain("ipcMain.on('terminal:release'");
-    const onData = mainSource.match(/term\.onData\(\(data\) => \{[\s\S]{0,600}?\n  \}\);/);
+    const onData = coreSource.match(/term\.onData\(\(data\) => \{[\s\S]{0,600}?\n\s+\}\);/);
     expect(onData).not.toBeNull();
     // The hold must short-circuit BEFORE the owner lookup.
     expect(onData[0]).toMatch(/handoff\.hold\(id, data\)[\s\S]{0,40}return/);
     expect(onData[0].indexOf('handoff.hold'))
-      .toBeLessThan(onData[0].indexOf('terminalOwners.get'));
+      .toBeLessThan(onData[0].indexOf('owners.get'));
   });
 
   test('the adopting window is sent the held backlog', () => {
-    const adopt = mainSource.match(/ipcMain\.handle\('terminal:adopt'[\s\S]{0,900}?\n}\);/);
+    // Behaviour: session-manager.test.js "output while released is held, then replayed".
+    const adopt = coreSource.match(/function adopt\(owner, id\) \{[\s\S]*?\n  \}/);
     expect(adopt).not.toBeNull();
     expect(adopt[0]).toContain('handoff.end(id)');
     expect(adopt[0]).toMatch(/send\('terminal:data'/);
   });
 
   test('a PTY that exits mid-hand-off does not leave its buffer held', () => {
-    const onExit = mainSource.match(/term\.onExit\(\(\{ exitCode, signal \}\)[\s\S]{0,700}?\n  \}\);/);
+    // Behaviour: session-manager.test.js "an exit mid-tear-off leaves nothing held".
+    const onExit = coreSource.match(/term\.onExit\(\(\{ exitCode, signal \}\)[\s\S]{0,700}?\n\s+\}\);/);
     expect(onExit).not.toBeNull();
-    expect(onExit[0]).toContain('handoff.discard(id)');
+    expect(onExit[0]).toContain('forget(id)');
+    expect(coreSource.match(/function forget\(id\) \{[\s\S]*?\n  \}/)[0]).toContain('handoff.discard(id)');
   });
 });
 
@@ -319,7 +325,7 @@ describe('Adopted session repaints only when output was actually lost', () => {
   });
 
   test('main tells the adopting window whether anything was dropped', () => {
-    const adopt = mainSource.match(/ipcMain\.handle\('terminal:adopt'[\s\S]{0,900}?\n}\);/)[0];
+    const adopt = coreSource.match(/function adopt\(owner, id\) \{[\s\S]*?\n  \}/)[0];
     expect(adopt).toContain('handoff.overflowed(id)');
     expect(adopt).toMatch(/lostOutput/);
   });

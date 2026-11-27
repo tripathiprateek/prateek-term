@@ -54,7 +54,7 @@ const { redactSecrets } = require('./redact');
 const { isSafeExternalUrl } = require('./external-links');
 const browsers = require('./browsers');
 const { checkDependencies } = require('./dependencies');
-const { createHandoff } = require('./pty-handoff');
+const { createSessionManager, resolveSpawn, displayCommand } = require('./session-manager');
 const { createExitTracker } = require('./pty-exit-tracker');
 const { runHealthChecks } = require('./health-checks');
 
@@ -478,16 +478,11 @@ function installQuickActionIfNeeded() {
 }
 
 let mainWindow;
-const terminals = new Map();
-const terminalOwners = new Map(); // ptyId -> webContents
-// Output held while a torn-off tab's PTY moves between windows. The old window
-// drops the tab the moment the new one is requested, but the new window cannot
-// adopt until its renderer has booted — 2.7s on a real tear-off. See pty-handoff.js.
-const handoff = createHandoff();
-// webContents objects cannot be read once their window has closed, so track the
-// owning window's id separately — that is what close-cleanup matches against.
-const terminalOwnerIds = new Map(); // ptyId -> webContents.id
-let terminalIdCounter = 0;
+// Every PTY — window tabs and MCP bridge sessions — lives in one manager: who
+// owns it, where its output goes, the tear-off hold. See session-manager.js.
+const sessions = createSessionManager({ spawn: spawnTracked, log: dbgLog });
+// The MCP bridge, getCwd and scp read the shared map directly.
+const terminals = sessions.terminals;
 const scpTransfers = new Map();
 let scpTransferId = 0;
 const serialConnections = new Map();
@@ -656,14 +651,7 @@ function createNewWindow(opts = {}) {
  * app.on('window-all-closed') quits the app, which is what reaps the rest.
  */
 function closeWindowTerminals(wcId) {
-  for (const [id, term] of terminals) {
-    if (terminalOwnerIds.get(id) !== wcId) continue;
-    term.kill();
-    terminals.delete(id);
-    terminalOwners.delete(id);
-    terminalOwnerIds.delete(id);
-    handoff.discard(id);
-  }
+  sessions.closeOwner(wcId);
   pendingAutoConnect.delete(wcId);
 }
 
@@ -838,8 +826,7 @@ app.whenReady().then(() => {
 // Anything still running at quit — a PTY mid-tear-off with no owner, an scp
 // transfer — is reaped here so nothing outlives the app.
 app.on('will-quit', () => {
-  for (const [, term] of terminals) { try { term.kill(); } catch { /* already gone */ } }
-  terminals.clear();
+  sessions.killAll();
   for (const [, proc] of scpTransfers) { try { proc.kill(); } catch { /* already gone */ } }
   scpTransfers.clear();
 });
@@ -887,195 +874,23 @@ function findShell() {
 }
 
 ipcMain.handle('terminal:create', (event, options = {}) => {
-  // Capture the webContents that created this terminal so data is routed to
-  // the correct window — torn-off windows must NOT have data sent to mainWindow.
-  const ownerContents = event.sender;
-  const id = ++terminalIdCounter;
-  // Resolve bare command names (e.g. "ssh") to a full path — node-pty on Windows
-  // can't spawn a name that isn't an absolute path. No-op on macOS/Linux.
-  const shell = platform.resolveCommand(options.shell || findShell());
-  // Login flag (-l) only applies to Unix shells; Windows shells take no login arg.
-  const defaultArgs = platform.loginShellArgs();
-  dbgLog(`[pty:${id}] create shell="${shell}" args=[${(options.args||defaultArgs).join(',')}] cwd="${options.cwd||'(default)'}" cols=${options.cols||80} rows=${options.rows||24} customCmd=${!!options.shell}`);
-  // Use -l (login shell) by default on Unix so ~/.bash_profile / ~/.zprofile are
-  // sourced and the PTY inherits the user's full PATH (NVM, Homebrew, Go, etc.) —
-  // the same environment iTerm2/Terminal.app provide. Callers can pass args: []
-  // explicitly to opt out (e.g. SSH or custom shell connections).
-  const args = options.args || defaultArgs;
-
-  let cwd = options.cwd || process.env.HOME || '/';
-  // Ensure cwd is a readable DIRECTORY (not a file path).
-  try {
-    const st = fs.statSync(cwd);
-    if (!st.isDirectory()) {
-      // Received a file path — use its parent directory instead.
-      dbgLog(`[pty] cwd "${cwd}" is a file, using dirname`);
-      cwd = path.dirname(cwd);
-    }
-    fs.accessSync(cwd, fs.constants.R_OK);
-  } catch {
-    dbgLog(`[pty] cwd "${cwd}" not accessible, falling back to HOME`);
-    cwd = process.env.HOME || '/';
-    try {
-      fs.accessSync(cwd, fs.constants.R_OK);
-    } catch {
-      cwd = '/';
-    }
-  }
-
-  const env = { ...process.env, ...(options.env || {}) };
-  env.TERM = 'xterm-256color';
-  env.COLORTERM = 'truecolor';
-  // Ensure UTF-8 locale on Unix so vim/less/man render Unicode (box-drawing
-  // chars etc.) correctly — apps launched from the macOS Dock may inherit no
-  // locale and fall back to Latin-1. Windows uses code pages, not LANG/LC_ALL,
-  // so we don't set them there.
-  if (!platform.isWindows()) {
-    if (!env.LANG)   env.LANG   = 'en_US.UTF-8';
-    if (!env.LC_ALL) env.LC_ALL = 'en_US.UTF-8';
-    if (!env.PATH) {
-      env.PATH = '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
-    }
-  }
-  // Prevent SSH from opening a GUI password dialog.
-  // Password injection for SSH is handled by the renderer auto-type (see app.js).
-  delete env.SSH_ASKPASS;
-  delete env.SSH_ASKPASS_REQUIRE;
-
-  // Last-resort shell if the chosen one fails to spawn: cmd.exe on Windows, /bin/sh on Unix.
-  const fallbackShell = platform.isWindows() ? (process.env.COMSPEC || 'cmd.exe') : '/bin/sh';
-  let term;
-  try {
-    term = spawnTracked(shell, args, {
-      name: 'xterm-256color',
-      cols: options.cols || 80,
-      rows: options.rows || 24,
-      cwd,
-      env,
-    });
-    dbgLog(`[pty:${id}] spawned pid=${term.pid} shell="${shell}" cwd="${cwd}"`);
-  } catch (err) {
-    dbgLog(`[pty:${id}] spawn failed shell="${shell}" cwd="${cwd}" err="${err.message}" — falling back to ${fallbackShell}`);
-    dbgLog(`[pty] Failed to spawn shell "${shell}" in "${cwd}": ${err.message}`);
-    term = spawnTracked(fallbackShell, platform.isWindows() ? [] : args, {
-      name: 'xterm-256color',
-      cols: options.cols || 80,
-      rows: options.rows || 24,
-      cwd: platform.isWindows() ? (process.env.USERPROFILE || os.homedir()) : '/',
-      env,
-    });
-    dbgLog(`[pty:${id}] fallback spawned pid=${term.pid}`);
-  }
-
-  terminals.set(id, term);
-  terminalOwners.set(id, ownerContents);
-  terminalOwnerIds.set(id, ownerContents.id);
-  // UI-spawned PTYs are NOT auto-registered with the MCP bridge. Sharing a
-  // live user terminal with AI clients means the AI writes to the same PTY
-  // the user is typing in — sentinel markers (MTERM_DONE_…) leak into the
-  // user's view, and the AI can clobber mid-command state. MCP clients must
-  // spawn their own session via `connect` (which registers its own buffer).
-
-  term.onData((data) => {
-    // Mid-tear-off this PTY has no window to render into. Hold the output
-    // rather than sending it to the window that just let go of the tab.
-    if (handoff.hold(id, data)) return;
-    const owner = terminalOwners.get(id);
-    if (owner && !owner.isDestroyed()) {
-      owner.send('terminal:data', { id, data });
-    }
-    // No bridge.appendOutput here — see ownership comment above.
-  });
-
-  // Collect askpass temp scripts to delete when the PTY exits
-  const cleanupFiles = options._cleanupFiles || [];
-
-  term.onExit(({ exitCode, signal }) => {
-    dbgLog(`[pty:${id}] exit code=${exitCode} signal=${signal||'none'} pid=${term.pid}`);
-    const owner = terminalOwners.get(id);
-    terminals.delete(id);
-    terminalOwners.delete(id);
-    terminalOwnerIds.delete(id);
-    handoff.discard(id);
-    // Clean up SSH_ASKPASS helper scripts written by wrapWithAskpass
-    for (const f of cleanupFiles) {
-      try { fs.unlinkSync(f); } catch { /* already gone */ }
-    }
-    if (owner && !owner.isDestroyed()) {
-      owner.send('terminal:exit', { id, exitCode, signal });
-    }
-  });
-
-  // Build a copy-pasteable echo: single-quote any token with spaces/metachars
-  // (e.g. the cloudflared / jump-host `ProxyCommand=… … …` value) so pasting
-  // the line into a shell doesn't split it — an unquoted ProxyCommand makes
-  // cloudflared run bare and fail with "unable to find config file".
-  const quoteForDisplay = (tok) => {
-    const s = String(tok);
-    if (s !== '' && /^[A-Za-z0-9_./:=@%+-]+$/.test(s)) return s;
-    const q = String.fromCharCode(39);
-    return q + s.split(q).join(q + '\\' + q + q) + q;
-  };
-  const debugCmd = [shell, ...args].map(quoteForDisplay).join(' ');
-  return { id, debugCmd };
+  // The creating window owns the terminal, so a torn-off window never receives
+  // another window's output. Spawn rules and ownership: session-manager.js.
+  const spec = resolveSpawn(options, { platform, log: dbgLog });
+  const id = sessions.create(event.sender, spec);
+  return { id, debugCmd: displayCommand(spec.shell, spec.args) };
 });
 
 // Re-route terminal data to the new owner window (used by tab tear-off)
-ipcMain.handle('terminal:adopt', (event, id) => {
-  // Drain the hold FIRST, even if the PTY has since died: its final output is
-  // what explains why, and dropping it leaves the new window blank.
-  const lost = handoff.overflowed(id);
-  const backlog = handoff.end(id);
-  for (const data of backlog) event.sender.send('terminal:data', { id, data });
-  if (!terminals.has(id)) {
-    dbgLog(`[pty:${id}] adopt FAILED — terminal exited during the hand-off (replayed ${backlog.length} chunk(s))`);
-    return { success: false, lostOutput: lost };
-  }
-  terminalOwners.set(id, event.sender);
-  terminalOwnerIds.set(id, event.sender.id);
-  dbgLog(`[pty:${id}] adopted by new window (replayed ${backlog.length} held chunk(s)${lost ? ', some output was dropped' : ''})`);
-  return { success: true, lostOutput: lost };
-});
+ipcMain.handle('terminal:adopt', (event, id) => sessions.adopt(event.sender, id));
 
-// The old window has let go of a torn-off tab. Hold the PTY's output until the
-// new window adopts it; without this the gap between the two is a black hole,
-// and a full-screen app (screen/tmux/vim) never resends what it lost.
-ipcMain.on('terminal:release', (event, { id }) => {
-  if (!terminals.has(id)) return;
-  handoff.begin(id);
-  terminalOwners.delete(id);
-  terminalOwnerIds.delete(id);
-  dbgLog(`[pty:${id}] released by old window — holding output until adopted`);
-});
+// The old window has let go of a torn-off tab: hold the PTY's output until the
+// new window adopts it, or a full-screen app (screen/tmux/vim) shows a stale frame.
+ipcMain.on('terminal:release', (event, { id }) => sessions.release(id));
 
-ipcMain.on('terminal:input', (event, { id, data }) => {
-  const term = terminals.get(id);
-  if (term) {
-    term.write(data);
-  }
-});
-
-ipcMain.on('terminal:resize', (event, { id, cols, rows }) => {
-  const term = terminals.get(id);
-  if (term) {
-    try {
-      term.resize(cols, rows);
-    } catch (e) {
-      // ignore resize errors
-    }
-  }
-});
-
-ipcMain.on('terminal:kill', (event, { id }) => {
-  const term = terminals.get(id);
-  if (term) {
-    dbgLog(`[pty:${id}] kill requested pid=${term.pid}`);
-    term.kill();
-    terminals.delete(id);
-  } else {
-    dbgLog(`[pty:${id}] kill requested but terminal not found (already exited?)`);
-  }
-});
+ipcMain.on('terminal:input', (event, { id, data }) => sessions.input(id, data));
+ipcMain.on('terminal:resize', (event, { id, cols, rows }) => sessions.resize(id, cols, rows));
+ipcMain.on('terminal:kill', (event, { id }) => sessions.kill(id));
 
 // ---------- Connection Protocol Handlers ----------
 // All command-building functions are imported from ./ssh-utils.js
@@ -2179,7 +1994,7 @@ function spawnPtyForBridge(options) {
   // "the profile resolved wrongly" — without it both look identical here.
   dbgLog(`[MCP bridge] spawnPtyForBridge: profile=${options.profileName || '(none — inline)'} shell=${shell} args=[${args.join(', ')}] SSH_AUTH_SOCK=${env.SSH_AUTH_SOCK || 'unset'}`);
 
-  const id   = ++terminalIdCounter;
+  const id   = sessions.nextId();
   // Register the output buffer BEFORE spawning so no early PTY data is lost
   bridge.ensureBuf(id);
   const term = spawnTracked(shell, args, { name: 'xterm-256color', cols: options.cols || 200, rows: options.rows || 50, cwd, env });

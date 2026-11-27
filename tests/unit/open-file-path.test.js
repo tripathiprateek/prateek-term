@@ -57,15 +57,19 @@ describe('open-file handler — directory resolution', () => {
 // ---------------------------------------------------------------------------
 
 describe('terminal:create handler — cwd directory validation', () => {
+  // terminal:create resolves its cwd through resolveSpawn() in session-manager.js;
+  // the behaviour itself is tested in session-manager.test.js.
+  const coreSrc = () => fs.readFileSync(path.resolve(__dirname, '../../src/main/session-manager.js'), 'utf8');
+
   test('PTY cwd validation calls .isDirectory() before spawning', () => {
-    // The terminal:create handler must stat the cwd and check isDirectory()
-    const createBlock = source.match(/ipcMain\.handle\('terminal:create'[\s\S]{0,2000}/);
+    expect(source).toMatch(/ipcMain\.handle\('terminal:create'[\s\S]{0,400}resolveSpawn\(options/);
+    const createBlock = coreSrc().match(/function resolveSpawn[\s\S]{0,2000}/);
     expect(createBlock).not.toBeNull();
     expect(createBlock[0]).toContain('isDirectory()');
   });
 
   test('If PTY cwd is a file, uses path.dirname to get parent directory', () => {
-    const createBlock = source.match(/ipcMain\.handle\('terminal:create'[\s\S]{0,2000}/);
+    const createBlock = coreSrc().match(/function resolveSpawn[\s\S]{0,2000}/);
     expect(createBlock).not.toBeNull();
     expect(createBlock[0]).toContain('path.dirname(cwd)');
   });

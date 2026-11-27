@@ -16,7 +16,9 @@
 const fs   = require('fs');
 const path = require('path');
 
-const MAIN_SRC = path.join(__dirname, '../../src/main/main.js');
+// Window-tab PTY env is built by resolveSpawn() in session-manager.js (moved
+// from main.js terminal:create). Behaviour is also covered in session-manager.test.js.
+const MAIN_SRC = path.join(__dirname, '../../src/main/session-manager.js');
 const src = fs.readFileSync(MAIN_SRC, 'utf-8');
 
 // ─── Source-contract: locale vars injected into PTY env ──────────────────
@@ -44,7 +46,7 @@ describe('PTY environment — UTF-8 locale (BUG-003 / issue #3)', () => {
   test('locale is set in the same env block as TERM (before pty.spawn)', () => {
     const termIdx   = src.indexOf("env.TERM = 'xterm-256color'");
     const langIdx   = src.search(/env\.LANG\s*=\s*'en_US\.UTF-8'/);
-    const spawnIdx  = src.indexOf('spawnTracked('); // first call: terminal:create
+    const spawnIdx  = src.indexOf('requestedCwd:'); // inside the spec handed to spawn
     // LANG must appear after TERM is set and before pty.spawn is called
     expect(termIdx).toBeGreaterThan(-1);
     expect(langIdx).toBeGreaterThan(termIdx);

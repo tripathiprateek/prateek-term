@@ -237,8 +237,13 @@ describe('main.js waits for PTY exits before it lets the app quit', () => {
     // The one allowed raw call is the wrapper itself. A new spawn site that
     // bypasses it is a PTY quit would not wait for.
     expect(mainSource.match(/\bpty\.spawn\(/g)).toHaveLength(1);
-    // pty:create (primary + fallback), scp, and the MCP bridge.
-    expect(mainSource.match(/\bspawnTracked\(/g).length).toBeGreaterThanOrEqual(4);
+    // Window tabs spawn through the session manager, which is handed the tracked
+    // spawn; scp and the MCP bridge call it directly.
+    expect(mainSource).toMatch(/createSessionManager\(\{ spawn: spawnTracked/);
+    expect(mainSource.match(/\bspawnTracked\(/g).length).toBeGreaterThanOrEqual(2);
+    // The manager must never reach node-pty itself, or its spawns escape the tracker.
+    const coreSource = fs.readFileSync(path.resolve(__dirname, '../../src/main/session-manager.js'), 'utf8');
+    expect(coreSource).not.toMatch(/require\(['"]node-pty['"]\)/);
   });
 
   test('will-quit holds the quit until the tracker has drained', () => {

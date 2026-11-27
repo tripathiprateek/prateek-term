@@ -30,14 +30,9 @@ describe('buildCloudflareProxyFlags', () => {
 });
 
 // ---------------------------------------------------------------------------
-// debugCmd echo quoting (mirrors the closure in main.js terminal:create)
+// debugCmd echo quoting — the real function, no longer a mirrored copy
 // ---------------------------------------------------------------------------
-function quoteForDisplay(tok) {
-  const s = String(tok);
-  if (s !== '' && /^[A-Za-z0-9_./:=@%+-]+$/.test(s)) return s;
-  const q = String.fromCharCode(39);
-  return q + s.split(q).join(q + '\\' + q + q) + q;
-}
+const { quoteForDisplay } = require('../../src/main/session-manager');
 
 describe('command echo quoting', () => {
   test('leaves plain tokens untouched', () => {
@@ -63,6 +58,6 @@ describe('command echo quoting', () => {
 
   test('main.js builds debugCmd by quoting each token', () => {
     const src = fs.readFileSync(path.join(__dirname, '../../src/main/main.js'), 'utf8');
-    expect(src).toContain('[shell, ...args].map(quoteForDisplay).join');
+    expect(src).toContain('debugCmd: displayCommand(spec.shell, spec.args)');
   });
 });
