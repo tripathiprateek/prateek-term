@@ -1140,7 +1140,18 @@ async function createTab(options = {}) {
       ptyOptions.shell = settingsState.defaultShell;
     }
 
-    const result = await window.terminalAPI.createTerminal(ptyOptions);
+    let result;
+    try {
+      result = await window.terminalAPI.createTerminal(ptyOptions);
+    } catch (err) {
+      // e.g. the web client refusing a local shell: say so in the tab, not silently.
+      term.write(`\r\n\x1b[31m[Could not open terminal: ${err.message}]\x1b[0m\r\n`);
+      tab.ptyId = null;
+      state.tabs.push(tab);
+      renderTabBar();
+      activateTab(tabId);
+      return tab;
+    }
     tab.ptyId = result.id;
 
     // Main types any saved password (session-manager armPasswords) and says
@@ -5308,6 +5319,13 @@ async function openSettings() {
     }
   }
 
+  // Web client only: local terminals toggle (the server enforces it; unset = on)
+  const webLocalSection = document.getElementById('settings-web-local-section');
+  if (webLocalSection && window.terminalAPI.isWeb) {
+    webLocalSection.classList.remove('hidden');
+    document.getElementById('toggle-web-local-shell').checked = settingsState.webLocalShell !== false;
+  }
+
   // MCP toggle + port
   const mcpToggle = document.getElementById('toggle-mcp-enabled');
   const mcpPortEl = document.getElementById('settings-mcp-port');
@@ -5554,6 +5572,8 @@ async function saveSettings() {
   if (browserEl) settingsState.linkBrowser = browserEl.value || '';
   const chanEl = document.getElementById('settings-update-channel');
   if (chanEl) settingsState.updateChannel = chanEl.value || 'auto';
+  const webLocalEl = document.getElementById('toggle-web-local-shell');
+  if (webLocalEl && window.terminalAPI.isWeb) settingsState.webLocalShell = webLocalEl.checked;
 
   await window.terminalAPI.saveSettings(settingsState);
   applyTheme(settingsState.theme);
@@ -5639,30 +5659,175 @@ async function importSSHConfig() {
   setSettingsStatus(`Imported ${newProfiles.length} host(s).`);
 }
 
+/**
+ * A JSON import updates profiles with the same id (in place) and appends new
+ * ones. Returns new arrays/objects; the inputs are not changed.
+ */
+function mergeImportedProfiles(existing, imported) {
+  const incoming = imported.filter((p) => p && typeof p === 'object');
+  const byId = new Map(incoming.map((p) => [p.id, p]));
+  const existingIds = new Set(existing.map((p) => p.id));
+  const updated = existing.filter((p) => byId.has(p.id)).length;
+  const added = incoming.filter((p) => !existingIds.has(p.id));
+  return { profiles: [...existing.map((p) => byId.get(p.id) || p), ...added], added: added.length, updated };
+}
+
 async function importJSON() {
   setSettingsStatus('Importing…');
   const imported = await window.terminalAPI.importJSON();
   if (!imported) { setSettingsStatus('Import cancelled or invalid file.', true); return; }
 
-  const existingIds = new Set(state.profiles.map(p => p.id));
-  const newProfiles = imported.filter(p => !existingIds.has(p.id));
-  state.profiles = [...state.profiles, ...newProfiles];
+  const merged = mergeImportedProfiles(state.profiles, imported);
+  state.profiles = merged.profiles;
   await window.terminalAPI.saveProfiles(state.profiles);
   renderProfilesList();
   renderSidebarHosts();
-  setSettingsStatus(`Imported ${newProfiles.length} host(s).`);
+  setSettingsStatus(`Imported ${merged.added} new host(s), updated ${merged.updated}.`);
+}
+
+/** The profiles whose ids are in `checkedIds`, in their original order. */
+function selectProfiles(profiles, checkedIds) {
+  return profiles.filter((p) => checkedIds.has(p.id));
+}
+
+/** Each tag once, with its colour and how many of `profiles` carry it; most used first. */
+function exportTagOptions(profiles) {
+  const byName = new Map();
+  profiles.forEach((p) => (p.tags || []).forEach((t) => {
+    const cur = byName.get(t.name) || { name: t.name, color: t.color, count: 0 };
+    byName.set(t.name, { ...cur, count: cur.count + 1 });
+  }));
+  return [...byName.values()].sort((a, b) => b.count - a.count);
+}
+
+/** Ids of profiles carrying any of the active tag names; every id when none is active. */
+function idsForTags(profiles, activeTags) {
+  const hit = (p) => activeTags.size === 0 || (p.tags || []).some((t) => activeTags.has(t.name));
+  return new Set(profiles.filter(hit).map((p) => p.id));
+}
+
+/** Small coloured tag label (text only, never HTML). */
+function tagLabel(tag, className) {
+  const el = document.createElement('span');
+  el.className = className;
+  el.style.background = `${tag.color}20`;
+  el.style.color = tag.color;
+  el.textContent = tag.name;
+  return el;
+}
+
+/** The tag chips above the export list: clicking one ticks the profiles carrying it. */
+function renderExportTagChips(profiles, boxes, refresh) {
+  const row = document.getElementById('export-picker-tags');
+  const active = new Set();
+  row.replaceChildren();
+  const options = exportTagOptions(profiles);
+  row.classList.toggle('hidden', options.length === 0);
+  if (!options.length) return () => {};
+  const label = document.createElement('span');
+  label.className = 'export-picker-tags-label';
+  label.textContent = 'Tags:';
+  row.appendChild(label);
+  const chips = options.map((tag) => {
+    const chip = tagLabel(tag, 'sidebar-tag-chip');
+    chip.setAttribute('role', 'button');
+    chip.tabIndex = 0;
+    chip.title = `Select the ${tag.count} profile(s) tagged ${tag.name}`;
+    chip.append(` ${tag.count}`);
+    const toggle = () => {
+      if (active.has(tag.name)) active.delete(tag.name); else active.add(tag.name);
+      chip.classList.toggle('active', active.has(tag.name));
+      const ids = idsForTags(profiles, active);
+      boxes.forEach((b) => { b.checked = ids.has(b.value); });
+      refresh();
+    };
+    chip.onclick = toggle;
+    chip.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+    row.appendChild(chip);
+    return chip;
+  });
+  // Select all / none start over: no tag is active any more.
+  return () => { active.clear(); chips.forEach((c) => c.classList.remove('active')); };
+}
+
+/**
+ * Ask which profiles to export: a checklist (all ticked) in #export-picker-modal,
+ * with the profiles' tags offered as one-click selections.
+ * Resolves to the chosen profiles, or null when cancelled.
+ */
+function pickProfilesToExport(profiles, title) {
+  const modal = document.getElementById('export-picker-modal');
+  const list = document.getElementById('export-picker-list');
+  const count = document.getElementById('export-picker-count');
+  const ok = document.getElementById('export-picker-ok');
+  document.getElementById('export-picker-title').textContent = title;
+  list.replaceChildren();
+  const boxes = profiles.map((p) => {
+    const row = document.createElement('label');
+    row.className = 'export-picker-row';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = true;
+    box.value = p.id;
+    const name = document.createElement('span');
+    name.className = 'export-picker-name';
+    name.textContent = p.name || p.host || '(unnamed)';
+    const where = document.createElement('span');
+    where.className = 'export-picker-host';
+    where.textContent = [p.protocol, p.host].filter(Boolean).join(' · ');
+    where.title = where.textContent;
+    const tags = document.createElement('span');
+    tags.className = 'export-picker-row-tags';
+    (p.tags || []).forEach((t) => tags.appendChild(tagLabel(t, 'export-picker-row-tag')));
+    row.append(box, name, tags, where);
+    list.appendChild(row);
+    return box;
+  });
+  const refresh = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    count.textContent = `${n} of ${boxes.length} selected`;
+    ok.disabled = n === 0;
+  };
+  list.onchange = refresh;
+  const clearTags = renderExportTagChips(profiles, boxes, refresh);
+  document.getElementById('export-picker-all').onclick = () => { clearTags(); boxes.forEach((b) => { b.checked = true; }); refresh(); };
+  document.getElementById('export-picker-none').onclick = () => { clearTags(); boxes.forEach((b) => { b.checked = false; }); refresh(); };
+  refresh();
+  modal.classList.remove('hidden');
+  ok.focus();
+
+  return new Promise((resolve) => {
+    const done = (value) => {
+      modal.classList.add('hidden');
+      document.removeEventListener('keydown', onKey, true);
+      resolve(value);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+    document.addEventListener('keydown', onKey, true);
+    ok.onclick = () => done(selectProfiles(profiles, new Set(boxes.filter((b) => b.checked).map((b) => b.value))));
+    document.getElementById('export-picker-cancel').onclick = () => done(null);
+    document.getElementById('export-picker-close').onclick = () => done(null);
+    modal.querySelector('.modal-backdrop').onclick = () => done(null);
+  });
 }
 
 async function exportSSHConfig() {
+  const chosen = await pickProfilesToExport(state.profiles, 'Export as SSH Config');
+  if (!chosen) { setSettingsStatus('Export cancelled.', true); return; }
   setSettingsStatus('Exporting…');
-  const ok = await window.terminalAPI.exportSSHConfig(state.profiles);
-  setSettingsStatus(ok ? 'Exported SSH Config.' : 'Export cancelled.', !ok);
+  const ok = await window.terminalAPI.exportSSHConfig(chosen);
+  setSettingsStatus(ok ? `Exported ${chosen.length} profile(s) as SSH Config.` : 'Export cancelled.', !ok);
 }
 
 async function exportJSON() {
+  const chosen = await pickProfilesToExport(state.profiles, 'Export as JSON');
+  if (!chosen) { setSettingsStatus('Export cancelled.', true); return; }
   setSettingsStatus('Exporting…');
-  const ok = await window.terminalAPI.exportJSON(state.profiles);
-  setSettingsStatus(ok ? 'Exported JSON.' : 'Export cancelled.', !ok);
+  const res = await window.terminalAPI.exportJSON(chosen);
+  const missing = (res && res.missingKeys) || [];
+  if (!res) setSettingsStatus('Export cancelled.', true);
+  else if (missing.length) setSettingsStatus(`Exported JSON. Key file not found, exported without its key: ${missing.join(', ')}`, true);
+  else setSettingsStatus('Exported JSON.');
 }
 
 // ===== Actions Import / Export =====

@@ -37,6 +37,8 @@ const {
   buildFTPCommand,
   parseSSHConfig,
   profilesToSSHConfig,
+  inlineKeyFiles,
+  fillDefaultUser,
   findCloudflared,
   buildCloudflareProxyFlags,
   buildJumpHostProxyCommand,
@@ -1342,8 +1344,14 @@ ipcMain.handle('profiles:export-json', async (event, profiles) => {
   });
   if (res.canceled || !res.filePath) return false;
   try {
-    fs.writeFileSync(res.filePath, JSON.stringify(profiles, null, 2), 'utf-8');
-    return true;
+    // Key-file profiles carry the key content, and an empty SSH username becomes
+    // this computer's login name, so the export works the same elsewhere.
+    const out = inlineKeyFiles(fillDefaultUser(Array.isArray(profiles) ? profiles : [], os.userInfo().username), {
+      readFile: (p) => fs.readFileSync(p, 'utf-8'), home: os.homedir(),
+    });
+    fs.writeFileSync(res.filePath, JSON.stringify(out.profiles, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    if (out.missing.length) dbgLog(`[export] key file not readable for: ${out.missing.join(', ')}`);
+    return { ok: true, missingKeys: out.missing };
   } catch (e) {
     return false;
   }

@@ -951,6 +951,21 @@
           <!-- General -->
           <div class="settings-panel active" id="settings-tab-general">
 
+            <!-- Web client only: shown when window.terminalAPI.isWeb -->
+            <section class="settings-section hidden" id="settings-web-local-section">
+              <h3 class="settings-section-title">Local Terminals</h3>
+              <div class="settings-debug-toggle-row">
+                <label class="settings-toggle-label" for="toggle-web-local-shell">
+                  Allow local terminals
+                  <span class="settings-toggle-hint">A local terminal is a shell on the server, as its service user.</span>
+                </label>
+                <label class="settings-toggle">
+                  <input type="checkbox" id="toggle-web-local-shell">
+                  <span class="settings-toggle-track"></span>
+                </label>
+              </div>
+            </section>
+
             <section class="settings-section">
               <h3 class="settings-section-title" id="default-terminal-title">Default Terminal</h3>
               <p class="settings-section-desc" id="default-terminal-desc">
@@ -1241,6 +1256,30 @@
         <div class="settings-footer-btns">
           <button id="btn-settings-cancel" class="btn btn-secondary">Cancel</button>
           <button id="btn-settings-save" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Export picker: choose which profiles to export (after settings-modal so it stacks on top) -->
+  <div id="export-picker-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="export-picker-title">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content export-picker-content">
+      <div class="modal-header">
+        <h2 id="export-picker-title">Export profiles</h2>
+        <button class="modal-close" id="export-picker-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="export-picker-tools">
+          <button type="button" id="export-picker-all" class="btn btn-secondary btn-sm">Select all</button>
+          <button type="button" id="export-picker-none" class="btn btn-secondary btn-sm">Select none</button>
+          <span id="export-picker-count" class="export-picker-count"></span>
+        </div>
+        <div id="export-picker-tags" class="export-picker-tags"></div>
+        <div id="export-picker-list" class="export-picker-list"></div>
+        <div class="export-picker-actions">
+          <button type="button" id="export-picker-cancel" class="btn btn-secondary">Cancel</button>
+          <button type="button" id="export-picker-ok" class="btn btn-primary">Export</button>
         </div>
       </div>
     </div>

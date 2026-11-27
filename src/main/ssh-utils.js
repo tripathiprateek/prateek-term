@@ -533,6 +533,44 @@ function parseSSHConfig(text) {
 }
 
 /**
+ * For JSON export: key-file profiles carry the key's CONTENT instead of a path
+ * that only exists on this computer, so the export imports anywhere (another
+ * machine, the web client). Returns new objects; names of unreadable keys are
+ * listed in `missing` and those profiles are left as they were.
+ * @param {object[]} profiles
+ * @param {{readFile: (p: string) => string, home: string}} io
+ * @returns {{profiles: object[], missing: string[]}}
+ */
+function inlineKeyFiles(profiles, { readFile, home }) {
+  const missing = [];
+  const out = profiles.map((p) => {
+    if (p.authType !== 'key' || !p.pemFile) return p;
+    try {
+      const pemText = readFile(String(p.pemFile).replace(/^~(?=$|\/|\\)/, home));
+      return { ...p, keyMode: 'paste', pemFile: null, pemText };
+    } catch {
+      missing.push(p.name || p.host || '(unnamed)');
+      return p;
+    }
+  });
+  return { profiles: out, missing };
+}
+
+/**
+ * For JSON export: an SSH profile with no username logs in as whoever runs ssh,
+ * which on another computer (e.g. the web client's Pi, user "pi") is someone
+ * else. Writing in this computer's login name keeps the profile meaning the same.
+ * @param {object[]} profiles
+ * @param {string} loginName  e.g. os.userInfo().username
+ * @returns {object[]} new objects; the input is not changed
+ */
+function fillDefaultUser(profiles, loginName) {
+  if (!loginName) return profiles;
+  return profiles.map((p) => ((p.protocol || 'ssh') === 'ssh' && p.host && !p.username
+    ? { ...p, username: loginName } : p));
+}
+
+/**
  * Convert Prateek-Term profiles → OpenSSH config text.
  */
 function profilesToSSHConfig(profiles) {
@@ -795,6 +833,8 @@ module.exports = {
   buildFTPCommand,
   parseSSHConfig,
   profilesToSSHConfig,
+  inlineKeyFiles,
+  fillDefaultUser,
   findCloudflared,
   buildCloudflareProxyFlags,
   buildJumpHostProxyCommand,
