@@ -20,6 +20,7 @@ and embedded hardware.
 
 ### Added
 
+- **`roll_call`, an MCP self-check.** One tool call checks every link the other tools depend on (this server and its version, the token file, the app's bridge, whether the app accepts the token, which profiles have AI access, and optionally whether a device's `host:port` answers from this computer) and reports each as present, absent with the exact fix, or skipped because it depends on something absent. It turns "Cannot connect" or "Unauthorized" into the one step that fixes it.
 - **Install with one command, on every platform.** No more hand-downloading from the releases page:
   - **macOS** — a Homebrew cask: `brew tap tripathiprateek/prateek-term && brew install --cask prateek-term`
   - **Linux** — `curl -fsSL …/install.sh | sh` (AppImage, with a `.deb` fallback where the AppImage runtime is unusable). Takes `--channel stable|rc`, `--version vX.Y.Z`, `--with-deps` and `--uninstall`.

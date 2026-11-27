@@ -40,7 +40,7 @@ Two processes, not one.
           ▼
 ┌─ src/mcp/server.js ───────────────────────────────────────────────┐
 │  Standalone Node process. Stateless, thin.                        │
-│  13 tools. One tool call → exactly one HTTP request.              │
+│  14 tools. One call → one HTTP request; roll_call makes several.  │
 │  Re-reads the bearer token from disk on every request.            │
 └───────────────────────────────────────────────────────────────────┘
           │ HTTP to 127.0.0.1:29419, Bearer token
@@ -83,7 +83,7 @@ The bridge port is `29419` by default, overridable per client via the
 
 ### 3.1 Tools
 
-Thirteen, in four groups.
+Fourteen, in four groups.
 
 #### Discovery
 
@@ -92,6 +92,7 @@ Thirteen, in four groups.
 | `list_profiles` | — | **Only AI-enabled profiles.** Credentials stripped server-side. Returns guidance text when none are enabled. |
 | `list_sessions` | — | Only sessions MCP itself opened — see [§4.4](#44-the-uimcp-ownership-boundary). Reports `pty`, `serial` or `closed`. |
 | `list_serial_ports` | — | Serial ports visible to the app. |
+| `roll_call` | `profileName` *(optional)* | **Self-check.** Calls every link the other tools need — this server and its version, the token file, the app's bridge (`/health`, no token), the token being accepted, AI-enabled profiles, and optionally one profile's `host:port` from this computer — and reports each as `PRESENT`, `ABSENT` with the exact fix, or `SKIPPED` when it depends on a link that is absent, so one problem never shows up as a cascade. Jump-host and Cloudflare profiles are not probed directly. Run it first when setting up and whenever another tool fails. |
 
 #### Sessions
 
@@ -532,7 +533,7 @@ curl -s localhost:29419/health
 
 | File | Role |
 |---|---|
-| `src/mcp/server.js` | Stdio MCP server — the 13 tools, token reading, HTTP client |
+| `src/mcp/server.js` | Stdio MCP server — the 14 tools (including the `roll_call` self-check), token reading, HTTP client |
 | `src/main/http-bridge.js` | HTTP bridge — routes, auth, session registry, SCP, path guards |
 | `src/main/mcp-deploy.js` | Server version hash, the launch-time refresh of the deployed copy, and the Settings → AI / MCP summary line |
 | `src/main/main.js` | Deployment (`mcp:register`), calling the refresh, bridge lifecycle, PTY spawning |

@@ -14,7 +14,7 @@ npm start
 ## Development
 
 - **Run**: `npm start`
-- **Test**: `npm test` (1119 tests across 67 suites)
+- **Test**: `npm test` (1152 tests across 69 suites)
 - **Lint**: `npm run lint`
 - **Build**: `npm run dist:arm64` (macOS; `dist:win` / `dist:linux` for the others, `pack` for an unpacked local build)
 

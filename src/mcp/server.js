@@ -23,6 +23,7 @@ const http  = require('http');
 const path  = require('path');
 const fs    = require('fs');
 const os    = require('os');
+const net   = require('net');
 const crypto = require('crypto');
 
 const PORT             = parseInt(process.env.PRATEEK_TERM_PORT || '29419', 10);
@@ -94,7 +95,7 @@ function readToken() {
     throw new Error(
       'Prateek-Term auth token not found.\n' +
       `Tried:\n  ${TOKEN_PATH}\n  ${TOKEN_PATH_LEGACY}\n` +
-      'Make sure Prateek-Term is running and MCP is enabled in Settings → MCP.'
+      'Make sure Prateek-Term is running and MCP is enabled in Settings → AI / MCP.'
     );
   }
   return fs.readFileSync(p, 'utf8').trim();
@@ -164,6 +165,118 @@ function textResult(text) {
 
 function jsonResult(obj) {
   return textResult(JSON.stringify(obj, null, 2));
+}
+
+// ── roll_call: the self-check ────────────────────────────────────────────────
+// Every link the other tools depend on is called by name and must answer. Each
+// no-show carries its fix. A link that depends on an absent one is SKIPPED, so
+// one real problem is never reported as a cascade of misleading ones.
+
+const PROBE_MS = 3000;
+const DEFAULT_PORTS = { ssh: 22, sftp: 22, scp: 22, telnet: 23, ftp: 21 };
+
+/** GET /health needs no token, so it tells "app down" apart from "token wrong". */
+function probeBridge() {
+  return new Promise((resolve) => {
+    const req = http.get({ hostname: '127.0.0.1', port: PORT, path: '/health', timeout: PROBE_MS }, (res) => {
+      let data = '';
+      res.on('data', (c) => { data += c; });
+      res.on('end', () => {
+        try { resolve({ ok: res.statusCode === 200, version: JSON.parse(data).version || '?' }); }
+        catch { resolve({ ok: false, why: 'something else answered on that port' }); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve({ ok: false, why: 'timed out' }); });
+    req.on('error', (e) => resolve({ ok: false, why: e.code || e.message }));
+  });
+}
+
+/** Can this computer open a TCP connection to host:port? */
+function probeTcp(host, port) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ host, port });
+    const done = (ok, why) => { sock.destroy(); resolve({ ok, why }); };
+    sock.setTimeout(PROBE_MS, () => done(false, 'timed out'));
+    sock.once('connect', () => done(true));
+    sock.once('error', (e) => done(false, e.code || e.message));
+  });
+}
+
+async function probeDevice(what, profileName, profiles, roll) {
+  if (!profiles) return roll.skipped(what, 'needs the profile list');
+  const p = profiles.find((x) => x.name === profileName);
+  const names = profiles.map((x) => x.name).join(', ') || 'none';
+  if (!p) {
+    return roll.absent(what, `no AI-enabled profile by that name (available: ${names})`,
+      'check the spelling, or turn on that profile\'s AI chip in Prateek-Term');
+  }
+  if (p.cloudflareAccess) return roll.skipped(what, 'reached through Cloudflare Access, so not probed directly; try connect');
+  if (p.proxyEnabled) return roll.skipped(what, 'reached through a jump host, so not probed directly; try connect');
+  if (!p.host) return roll.skipped(what, 'not a network device');
+  const port = Number(p.port) || DEFAULT_PORTS[String(p.protocol || 'ssh').toLowerCase()] || 22;
+  const r = await probeTcp(p.host, port);
+  if (r.ok) return roll.present(what, `${p.host}:${port} accepts connections from this computer`);
+  return roll.absent(what, `${p.host}:${port} did not answer (${r.why})`,
+    'the device is off, on another network, or a firewall is in the way. If it sits behind a jump host, enable that in the profile.');
+}
+
+async function rollCall(profileName) {
+  const rows = [];
+  let missing = 0;
+  const roll = {
+    present: (what, detail) => rows.push(`PRESENT  ${what} — ${detail}`),
+    absent: (what, detail, fix) => { missing += 1; rows.push(`ABSENT   ${what} — ${detail}\n         fix: ${fix}`); },
+    skipped: (what, why) => rows.push(`SKIPPED  ${what} — ${why}`),
+  };
+
+  roll.present('MCP server', `version ${SERVER_VERSION}, running ${__filename}`);
+
+  const tokenPath = fs.existsSync(TOKEN_PATH) ? TOKEN_PATH : fs.existsSync(TOKEN_PATH_LEGACY) ? TOKEN_PATH_LEGACY : null;
+  if (tokenPath) roll.present('Token file', tokenPath);
+  else roll.absent('Token file', `not found at ${TOKEN_PATH}`,
+    'open Prateek-Term → Settings → AI / MCP and turn MCP on; the app writes this file when its bridge starts');
+
+  const app = await probeBridge();
+  if (app.ok) roll.present('Prateek-Term app', `bridge answering on 127.0.0.1:${PORT}, app version ${app.version}`);
+  else roll.absent('Prateek-Term app', `nothing answering on 127.0.0.1:${PORT} (${app.why})`,
+    'start Prateek-Term and turn MCP on in Settings → AI / MCP. If the app uses another port, set PRATEEK_TERM_PORT for this server to match.');
+
+  let accepted = false;
+  if (!tokenPath || !app.ok) {
+    roll.skipped('Token accepted', 'needs both the token file and the app');
+  } else {
+    try {
+      const sessions = await bridgeRequest('GET', '/sessions');
+      const count = Array.isArray(sessions) ? sessions.length : (sessions?.sessions?.length ?? '?');
+      roll.present('Token accepted', `${count} open session(s)`);
+      accepted = true;
+    } catch (e) {
+      roll.absent('Token accepted', e.message,
+        'the running app does not accept this token file. Restart Prateek-Term so it rewrites the token, then call roll_call again.');
+    }
+  }
+
+  let profiles = null;
+  if (!accepted) {
+    roll.skipped('AI-enabled profiles', 'needs the token to be accepted');
+  } else {
+    try {
+      profiles = await bridgeRequest('GET', '/profiles');
+      const names = profiles.slice(0, 8).map((p) => p.name).join(', ') + (profiles.length > 8 ? `, +${profiles.length - 8} more` : '');
+      if (profiles.length) roll.present('AI-enabled profiles', `${profiles.length}: ${names}`);
+      else roll.absent('AI-enabled profiles', 'none',
+        'in Prateek-Term, click the AI chip on a profile in the sidebar to let AI clients use it');
+    } catch (e) {
+      roll.absent('AI-enabled profiles', e.message, 'see the rows above');
+    }
+  }
+
+  if (profileName) await probeDevice(`Device "${profileName}"`, profileName, profiles, roll);
+
+  const verdict = missing
+    ? `${missing} missing — fix the ABSENT rows above, then call roll_call again.`
+    : 'All present. The other tools should work.';
+  return `${rows.join('\n')}\n\n${verdict}`;
 }
 
 // ── MCP Server ───────────────────────────────────────────────────────────────
@@ -328,6 +441,20 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
           force: { type: 'boolean', description: 'If true, kill any active sessions for this profile before removing (default: false).' },
         },
         required: ['name'],
+      },
+    },
+    {
+      name: 'roll_call',
+      description:
+        'Self-check: calls every link the other tools depend on and reports each as PRESENT, ABSENT (with the exact fix) or SKIPPED: '
+        + 'this MCP server and its version, the auth token file, the Prateek-Term app, whether the app accepts the token, and which profiles '
+        + 'have AI access. Pass profileName to also test that the device answers from this computer. Run it first when setting up, '
+        + 'and whenever another tool fails.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          profileName: { type: 'string', description: 'Optional: an AI-enabled profile whose host and port should be probed.' },
+        },
       },
     },
   ],
@@ -509,6 +636,9 @@ async function handleToolCall(request) {
         const result = await bridgeRequest('DELETE', `/profiles/${encodeURIComponent(name)}`, force ? { force: true } : {});
         return textResult(`Profile '${result.removed.name}' removed.`);
       }
+
+      case 'roll_call':
+        return textResult(await rollCall(args.profileName));
 
       default:
         return textResult(`Unknown tool: ${name}`);
