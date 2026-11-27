@@ -227,10 +227,17 @@ describe('the MCP bridge uses the same queue, not its own single password', () =
     expect(read('src/main/http-bridge.js')).toContain('_pwdProfile: profile');
   });
 
-  test('main answers bridge prompts through answerPasswordPrompt', () => {
-    const main = read('src/main/main.js');
-    expect(main).toContain('buildPasswordQueue(options._pwdProfile)');
-    expect(main).toContain('answerPasswordPrompt(pwdQueue, pwdBuf)');
+  test('MCP sessions are typed for by the same armPasswords, so they disarm too', () => {
+    // The bridge used to keep its own loop with no disarm: a key login that never
+    // prompted left the stored password armed, to be typed into the shell the
+    // next time any output said "password". armPasswords disarms after the last
+    // password or a safety timeout (behaviour: session-manager.test.js).
+    const fn = read('src/main/main.js').match(/function spawnPtyForBridge[\s\S]*?\n}\n/)[0];
+    expect(fn).toMatch(/armPasswords\(term, buildPasswordQueue\(options\._pwdProfile\)/);
+    expect(fn).toMatch(/term\.onData\(\(data\) => auth\.feed\(data\)\)/);
+    expect(fn).not.toMatch(/answerPasswordPrompt\(|pwdQueue|pwdBuf/);
+    // An exit cancels the safety timer.
+    expect(fn).toMatch(/term\.onExit\([\s\S]*auth\.cancel\(\)/);
   });
 
   test('window tabs and MCP sessions share one queue builder, so they cannot drift', () => {

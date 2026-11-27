@@ -45,7 +45,6 @@ const {
   cloudflareErrorHint,
   sshErrorHint,
   buildPasswordQueue,
-  answerPasswordPrompt,
   withStoredSecrets,
 } = require('./ssh-utils');
 
@@ -55,7 +54,7 @@ const { redactSecrets } = require('./redact');
 const { isSafeExternalUrl } = require('./external-links');
 const browsers = require('./browsers');
 const { checkDependencies } = require('./dependencies');
-const { createSessionManager, resolveSpawn, displayCommand } = require('./session-manager');
+const { createSessionManager, resolveSpawn, displayCommand, armPasswords } = require('./session-manager');
 const { createExitTracker } = require('./pty-exit-tracker');
 const { runHealthChecks } = require('./health-checks');
 
@@ -2024,25 +2023,15 @@ function spawnPtyForBridge(options) {
     }
   });
 
-  // Auto-type passwords for SSH sessions created via MCP. One entry per hop,
-  // each answering only the prompt that names its own host — a jump-host
-  // connection is asked twice, and the target's password must not be sent to
-  // the jump host.
-  let pwdBuf = '';
-  const pwdQueue = buildPasswordQueue(options._pwdProfile);
-  if (pwdQueue.length) {
-    term.onData((data) => {
-      if (!pwdQueue.length) return;   // every hop answered
-      pwdBuf = (pwdBuf + data).slice(-256);
-      // answerPasswordPrompt removes the matched entry, so a retry prompt
-      // ("Permission denied, try again") cannot re-send the same password.
-      const pwd = answerPasswordPrompt(pwdQueue, pwdBuf);
-      if (pwd !== null) {
-        pwdBuf = '';
-        setTimeout(() => term.write(pwd + '\r'), 300);
-      }
-    });
-  }
+  // Auto-type passwords for SSH sessions created via MCP: one entry per hop,
+  // each answering only the prompt that names its own host. MCP has no renderer
+  // to report the shell prompt, so the queue disarms when the last password is
+  // typed or after a safety timeout — a key login that never prompts can then
+  // never have its stored password typed into the shell later.
+  const auth = armPasswords(term, buildPasswordQueue(options._pwdProfile), {
+    onDone: (why) => dbgLog(`[MCP bridge] pty:${id} password typing disarmed (${why})`),
+  });
+  term.onData((data) => auth.feed(data));
 
   const cleanupFiles = options._cleanupFiles || [];
   term.onExit(({ exitCode }) => {
@@ -2052,6 +2041,7 @@ function spawnPtyForBridge(options) {
     // upload into an HTTP 500 — see scpFailed in http-bridge.js.
     bridge.noteExit(id, exitCode);
     terminals.delete(id);
+    auth.cancel();
     for (const f of cleanupFiles) { try { fs.unlinkSync(f); } catch { /* gone */ } }
   });
 
