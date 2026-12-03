@@ -11,7 +11,6 @@
  * See LICENSE file in the project root for full license terms.
  */
 
-// webUtils was introduced in Electron 29; falls back gracefully on Electron ≤ 28
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('terminalAPI', {
@@ -100,8 +99,7 @@ contextBridge.exposeInMainWorld('terminalAPI', {
   },
 
   // Get the real filesystem path for a dragged File object.
-  // webUtils.getPathForFile is preferred (Electron 29+); file.path is the fallback for Electron ≤ 28.
-  getPathForFile: (file) => webUtils?.getPathForFile(file) ?? file.path ?? '',
+  getPathForFile: (file) => webUtils.getPathForFile(file),
 
   // Session logging
   logStart: () => ipcRenderer.invoke('log:start'),
