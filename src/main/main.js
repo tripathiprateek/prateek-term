@@ -841,10 +841,7 @@ app.on('will-quit', () => {
 let quitDrained = false;
 app.on('will-quit', (event) => {
   bridge.stop();
-  if (quitDrained || !exitTracker.pending) {
-    exitBeforeNodeTeardown();
-    return;
-  }
+  if (quitDrained || !exitTracker.pending) return;
   event.preventDefault();
   exitTracker.drain().then((ok) => {
     if (!ok) dbgLog('[quit] a PTY never reported its exit; quitting anyway');
@@ -852,25 +849,6 @@ app.on('will-quit', (event) => {
     app.quit();
   });
 });
-
-// Quit could still hang forever at 100% CPU after all of the above had finished.
-// Electron 28 embeds Node 18.18, whose FreeEnvironment drains V8 platform tasks
-// with JavaScript disallowed. If a GC during that teardown finds a dead
-// FinalizationRegistry target (Node's own https/TLS stack, fetch and
-// AbortSignal.timeout all register them), the registry's cleanup task throws,
-// re-queues itself, and never lets the process exit. Fixed upstream by
-// nodejs/node#51290 (Node 20.12, first in Electron 31): delete this then.
-// 'exit' is the last JS hook before that teardown. By then every window is
-// closed, every PTY has reported its exit and the session is saved, and the app
-// keeps nothing in Chromium storage, so end the process there.
-// See tests/unit/quit-finalization-registry.test.js.
-let exitHookArmed = false;
-function exitBeforeNodeTeardown() {
-  if (exitHookArmed) return;
-  exitHookArmed = true;
-  // Added during will-quit, after every other 'exit' listener, so those run first.
-  process.on('exit', (code) => process.reallyExit(code));
-}
 
 app.on('window-all-closed', () => {
   app.quit();
