@@ -20,6 +20,7 @@ const fs     = require('fs');
 const os     = require('os');
 const { buildCloudflareProxyFlags, buildJumpHostProxyCommand, buildCommonSSHFlags } = require('./ssh-utils');
 const platform = require('./platform');
+const { createAgentBuffers, stripAnsi } = require('./agent-buffers');
 
 // Cross-platform token path — mirrors Electron's app.getPath('userData')
 function _getTokenPath() {
@@ -34,12 +35,6 @@ function _getTokenPath() {
 }
 const TOKEN_PATH        = _getTokenPath();
 const TOKEN_PATH_LEGACY = path.join(os.homedir(), '.prateek-term.mcp-token');
-const OUTPUT_BUF_MAX = 64 * 1024; // 64 KB ring-buffer per session
-
-// DONE marker injected around run_command to detect completion.
-// Uses only printable ASCII — null/control bytes are stripped by the PTY layer.
-const DONE_PREFIX = 'MTERM_DONE_';
-const DONE_SUFFIX = '_MTERM_END';
 
 // ── Token management ────────────────────────────────────────────────────────
 
@@ -64,120 +59,11 @@ function getOrCreateToken() {
   return token;
 }
 
-// ── Output ring-buffer per MCP-managed session ──────────────────────────────
+// ── Output buffers per MCP-managed session (shared with the web MCP endpoint) ──
 
-// Map<sessionId, { buf: string, waiters: Array<{resolve, reject, marker}> }>
-const outputBuffers = new Map();
-
-function ensureBuf(id) {
-  const key = String(id);
-  if (!outputBuffers.has(key)) outputBuffers.set(key, { buf: '', waiters: [] });
-  return outputBuffers.get(key);
-}
-
-/**
- * Record a PTY's exit code so a transfer can be judged on it.
- *
- * main.js calls this from the PTY's onExit, before dropping the session from
- * `terminals` — runScpTransfer's wait loop keys on that removal and then reads
- * the code back out of the buffer entry.
- */
-function noteExit(id, exitCode) {
-  const entry = outputBuffers.get(String(id));
-  if (entry) entry.exitCode = exitCode;
-}
-
-function appendOutput(id, data) {
-  const key = String(id);
-  if (!outputBuffers.has(key)) return; // session not MCP-managed
-  const entry = outputBuffers.get(key);
-  entry.buf = (entry.buf + data).slice(-OUTPUT_BUF_MAX);
-
-  // Notify any long-poll waiters looking for a DONE marker.
-  // There may be multiple occurrences of the marker (echo + real output),
-  // so search forward through all occurrences until we find one with a valid exit code.
-  for (let i = entry.waiters.length - 1; i >= 0; i--) {
-    const w = entry.waiters[i];
-    let searchFrom = 0;
-    let markerIdx;
-    while ((markerIdx = entry.buf.indexOf(w.marker, searchFrom)) !== -1) {
-      const after = entry.buf.slice(markerIdx + w.marker.length);
-      const codeMatch = after.match(/^(\d+)_MTERM_END/);
-      if (!codeMatch) {
-        // Echo hit — advance past this occurrence and look for the next
-        searchFrom = markerIdx + w.marker.length;
-        continue;
-      }
-      const output = entry.buf.slice(0, markerIdx);
-      const exitCode = parseInt(codeMatch[1], 10);
-      const consumed = markerIdx + w.marker.length + codeMatch[0].length;
-      entry.buf = entry.buf.slice(consumed);
-      entry.waiters.splice(i, 1);
-      w.resolve({ output: stripAnsi(output), exitCode });
-      break;
-    }
-  }
-}
-
-function stripAnsi(str) {
-  // eslint-disable-next-line no-control-regex
-  return str.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')  // CSI sequences (includes ?2004h/l bracket paste)
-    .replace(/\x1b\][^\x07]*\x07/g, '')               // OSC sequences
-    .replace(/\x1b[()][0-9A-B]/g, '')                  // character set sequences
-    .replace(/[\x00-\x08\x0e-\x1f\x7f]/g, '');        // control characters
-}
-
-// Wait until the session buffer contains a shell prompt ($, #, >) or timeout.
-// Used after connect to ensure the shell is ready before run_command.
-function waitForPrompt(id, timeoutMs) {
-  return new Promise((resolve) => {
-    const promptRe = /[$#>]\s*$/m;
-    const entry = ensureBuf(id);
-    if (promptRe.test(entry.buf)) return resolve();
-    const interval = setInterval(() => {
-      if (promptRe.test(entry.buf)) { clearInterval(interval); clearTimeout(timer); resolve(); }
-    }, 200);
-    const timer = setTimeout(() => { clearInterval(interval); resolve(); }, timeoutMs);
-  });
-}
-
-function waitForDone(id, marker, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const entry = ensureBuf(id);
-    // Already in buffer? Search through all occurrences — skip echo hits (no valid exit code).
-    let searchFrom = 0;
-    let idx;
-    while ((idx = entry.buf.indexOf(marker, searchFrom)) !== -1) {
-      const after = entry.buf.slice(idx + marker.length);
-      const codeMatch = after.match(/^(\d+)_MTERM_END/);
-      if (!codeMatch) { searchFrom = idx + marker.length; continue; }
-      const output = entry.buf.slice(0, idx);
-      const exitCode = parseInt(codeMatch[1], 10);
-      const consumed = idx + marker.length + codeMatch[0].length;
-      entry.buf = entry.buf.slice(consumed);
-      resolve({ output: stripAnsi(output), exitCode });
-      return;
-    }
-    const timer = setTimeout(() => {
-      const pos = entry.waiters.indexOf(w);
-      if (pos !== -1) entry.waiters.splice(pos, 1);
-      // Check if the process is waiting for input (password, confirmation, etc.)
-      const inputPromptRe = /(?:password|passphrase|yes\/no|continue connecting|Enter|confirm).*[:?]\s*$/im;
-      const bufTail = entry.buf.slice(-512);
-      if (inputPromptRe.test(bufTail)) {
-        resolve({ output: stripAnsi(entry.buf), exitCode: -1, status: 'waiting_for_input', prompt: bufTail.match(inputPromptRe)[0].trim() });
-      } else {
-        reject(new Error('run_command timed out'));
-      }
-    }, timeoutMs);
-    const w = {
-      marker,
-      resolve: (val) => { clearTimeout(timer); resolve(val); },
-      reject:  (err) => { clearTimeout(timer); reject(err); },
-    };
-    entry.waiters.push(w);
-  });
-}
+const {
+  outputBuffers, ensureBuf, noteExit, appendOutput, wrapCommand, waitForPrompt, waitForDone, sessionState,
+} = createAgentBuffers();
 
 // ── HTTP router helpers ─────────────────────────────────────────────────────
 
@@ -633,8 +519,7 @@ async function handleRequest(req, res) {
         // For SSH profiles, verify we landed on the remote by running hostname
         if (profile && profile.protocol === 'ssh' && profile.host) {
           try {
-            const marker = `${DONE_PREFIX}${crypto.randomBytes(4).toString('hex')}:`;
-            const wrapped = `hostname ; printf '${marker}%d${DONE_SUFFIX}' $?\r`;
+            const { marker, wrapped } = wrapCommand('hostname');
             _writeInput(sessionId, wrapped);
             const hostResult = await waitForDone(sessionId, marker, 5000);
             const remoteHost = hostResult.output.trim().split('\n').pop().trim();
@@ -682,8 +567,7 @@ async function handleRequest(req, res) {
     const cmd  = body.command || '';
     const timeoutMs = Math.min(body.timeout_ms || 30000, 120000);
     // Unique marker so concurrent calls don't collide
-    const marker = `${DONE_PREFIX}${crypto.randomBytes(4).toString('hex')}:`;
-    const wrapped = `${cmd} ; printf '${marker}%d${DONE_SUFFIX}' $?\r`;
+    const { marker, wrapped } = wrapCommand(cmd);
     _writeInput(id, wrapped);
     try {
       const result = await waitForDone(id, marker, timeoutMs);
@@ -732,26 +616,8 @@ async function handleRequest(req, res) {
   if (statusParams) {
     const { id } = statusParams;
     if (!outputBuffers.has(id)) return sessionNotFound(res, req, 'GET /sessions/:id/status', id);
-    const entry = outputBuffers.get(id);
     const alive = _terminals.has(Number(id)) || _serialConns.has(id);
-    const bufTail = entry.buf.slice(-512);
-    const inputPromptRe = /(?:password|passphrase|yes\/no|continue connecting|Enter|confirm).*[:?]\s*$/im;
-    const shellPromptRe = /[$#>]\s*$/m;
-    let state = 'unknown';
-    let prompt = null;
-    if (!alive) {
-      state = 'disconnected';
-    } else if (inputPromptRe.test(bufTail)) {
-      state = 'waiting_for_input';
-      prompt = bufTail.match(inputPromptRe)[0].trim();
-    } else if (entry.waiters.length > 0) {
-      state = 'running_command';
-    } else if (shellPromptRe.test(bufTail)) {
-      state = 'idle';
-    } else {
-      state = 'busy';
-    }
-    return send(res, 200, { id, state, alive, prompt, pendingCommands: entry.waiters.length });
+    return send(res, 200, sessionState(id, alive));
   }
 
   // ── POST /upload ──────────────────────────────────────────────────────

@@ -9,6 +9,9 @@
   const pending = new Map();
   const listeners = new Map();   // channel -> Set<callback>
   const queue = [];
+  // The server sends web:identity as the socket opens, maybe before app.js
+  // listens; keep the last one so a late listener still gets it.
+  let lastIdentity = null;
   let nextId = 0;
   let ws = null;
 
@@ -24,6 +27,7 @@
         pending.delete(msg.id);
         if (msg.ok) p.resolve(msg.value); else p.reject(new Error(msg.error));
       } else if (msg.t === 'event') {
+        if (msg.ch === 'web:identity') lastIdentity = msg.payload;
         (listeners.get(msg.ch) || []).forEach((cb) => { try { cb(msg.payload); } catch { /* listener error */ } });
       }
     };
@@ -132,11 +136,59 @@
     rendererReady: () => send('renderer:ready', []),
 
     // Web defaults for calls whose result the renderer reads directly.
-    getVersionInfo: () => Promise.resolve({ version: 'web', buildNum: 'Milestone 1' }),
+    // The web client's own version (the desktop app has its own numbering).
+    getVersionInfo: () => Promise.resolve({ version: '0.0.1', buildNum: 'alpha', label: 'alpha v0.0.1' }),
     mcpStatus: () => Promise.resolve({ running: false, port: null, server: null }),
     isDefaultTerminal: () => Promise.resolve({ isDefault: false }),
     getPathForFile: () => '',
-    onWebIdentity: on('web:identity'),
+    onWebIdentity: (cb) => {
+      const off = on('web:identity')(cb);
+      if (lastIdentity) { try { cb(lastIdentity); } catch { /* listener error */ } }
+      return off;
+    },
+
+    // Serial ports attached to the server (src/web/serial.js). The server opens
+    // the stored profile's port by profileId; the port sent here is ignored.
+    listSerialPorts: () => invoke('serial:list-ports', []).then((l) => l || []),
+    serialConnect: (opts) => invoke('serial:connect', [opts]),
+    serialWrite: (id, data) => send('serial:write', [{ id, data }]),
+    serialClose: (id) => send('serial:close', [{ id }]),
+    onSerialData: on('serial:data'),
+    onSerialExit: on('serial:exit'),
+
+    // Device reservations (web lab only; the desktop preload has none, so the
+    // renderer checks for listReservations before showing anything).
+    listReservations: () => invoke('reservations:list', []),
+    reserveDevice: (profileId, minutes) => invoke('reservations:reserve', [profileId, minutes]),
+    releaseDevice: (profileId) => invoke('reservations:release', [profileId]),
+    onReservationsChanged: on('reservations:changed'),
+
+    // The lab this server is (src/web/lab.js): {name, admin}; admins rename it.
+    getLab: () => invoke('lab:info', []),
+    renameLab: (name) => invoke('lab:rename', [name]),
+    onLabChanged: on('lab:changed'),
+
+    // Lab members (src/web/members.js). Everything but membersMe and
+    // requestAccess is refused for non-members, and member changes for non-admins.
+    membersMe: () => invoke('members:me', []),
+    requestAccess: () => invoke('members:request', []),
+    listMembers: () => invoke('members:list', []),
+    addMember: (email, role) => invoke('members:add', [email, role]),
+    setMemberRole: (email, role) => invoke('members:set-role', [email, role]),
+    removeMember: (email) => invoke('members:remove', [email]),
+    declineMember: (email) => invoke('members:decline', [email]),
+    onMembersChanged: on('members:changed'),
+
+    // Labs on this hub (src/web/hub-rpc.js): your labs (every lab for a hub
+    // admin), which one this page works on, and hub-admin lab management. A
+    // create / rotate-key reply carries the install command, the only time the
+    // lab key is ever sent.
+    labsList: () => invoke('labs:list', []),
+    labsSelect: (id) => invoke('labs:select', [id]),
+    labsCreate: (name, owner) => invoke('labs:create', [{ name, owner }]),
+    labsRotateKey: (id) => invoke('labs:rotate-key', [id]),
+    labsRemove: (id) => invoke('labs:remove', [id]),
+    onLabsChanged: on('labs:changed'),
   };
 
   // Anything else the desktop preload offers: listeners become no-ops, calls

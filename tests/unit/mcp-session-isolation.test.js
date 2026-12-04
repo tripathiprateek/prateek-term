@@ -61,6 +61,9 @@ describe('bridge.appendOutput is no-op for unregistered sessions (defense in dep
     // Belt + suspenders: even if something calls appendOutput for a UI id,
     // the bridge drops it silently. This keeps the isolation even if a future
     // commit accidentally re-adds the call in main.js.
-    expect(bridgeSource).toMatch(/if \(!outputBuffers\.has\(key\)\) return;/);
+    const bridge = require('../../src/main/http-bridge');
+    bridge.appendOutput('ui-window-tab-7', 'typed in a window tab');
+    // Never registered, so nothing was kept: ensureBuf creates it empty now.
+    expect(bridge.ensureBuf('ui-window-tab-7').buf).toBe('');
   });
 });

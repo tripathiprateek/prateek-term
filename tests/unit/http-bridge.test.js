@@ -965,3 +965,61 @@ describe('http-bridge — runScpTransfer reuses buildCommonSSHFlags (legacy ssh-
     expect(body).toMatch(/pemFile:\s*keyPath/);
   });
 });
+
+describe('http-bridge — a serial session opened over POST /sessions is usable by id', () => {
+  let bridge, port, token, serialConns, connects, writes;
+
+  beforeEach(async () => {
+    bridge = freshBridge();
+    serialConns = new Map();
+    connects = [];
+    writes = [];
+    // main.js's serialConnectForBridge: a string id ("serial-mcp-<epoch>"), registered in serialConns.
+    const serialConnect = async (opts) => {
+      connects.push(opts);
+      const id = 'serial-mcp-1733300000000';
+      serialConns.set(id, { isOpen: true });
+      return { id };
+    };
+    bridge.start(makeMinimalOpts({
+      port: 0, serialConns, serialConnect, serialWrite: (id, data) => writes.push({ id, data }),
+    }));
+    await new Promise((r) => setTimeout(r, 50));
+    port  = bridge.getPort();
+    token = bridge.getToken();
+  });
+
+  afterEach(() => { bridge.stop(); });
+
+  test('POST {protocol:"serial"} → 201 with the serial id; /output, /status, /input and GET /sessions answer for it', async () => {
+    expect(port).toBeTruthy();
+    const created = await httpPost(port, '/sessions', token, { protocol: 'serial', port: '/dev/ttyUSB0', baudRate: 9600 });
+    expect(created.status).toBe(201);
+    expect(created.body).toEqual({ id: 'serial-mcp-1733300000000' });
+    expect(connects).toEqual([{ port: '/dev/ttyUSB0', baudRate: 9600, dataBits: 8, stopBits: 1, parity: 'none' }]);
+    const id = created.body.id;
+
+    // Data from the port (main.js feeds it through appendOutput) is readable by the same id.
+    bridge.appendOutput(id, 'U-Boot 2024.01\r\n=> ');
+    const out = await httpGet(port, `/sessions/${id}/output`, token);
+    expect(out.status).toBe(200);
+    expect(out.body).toEqual({ output: 'U-Boot 2024.01\r\n=> ' });
+
+    const status = await httpGet(port, `/sessions/${id}/status`, token);
+    expect(status.status).toBe(200);
+    expect(status.body).toMatchObject({ id, alive: true });
+
+    const input = await httpPost(port, `/sessions/${id}/input`, token, { data: 'help\r' });
+    expect(input.status).toBe(200);
+    expect(writes).toEqual([{ id, data: 'help\r' }]);
+
+    const list = await httpGet(port, '/sessions', token);
+    expect(list.body).toEqual([{ id, type: 'serial' }]);
+
+    // The port closing (serialConns drops it) reads as disconnected, still 200.
+    serialConns.delete(id);
+    const after = await httpGet(port, `/sessions/${id}/status`, token);
+    expect(after.status).toBe(200);
+    expect(after.body).toMatchObject({ id, alive: false, state: 'disconnected' });
+  });
+});

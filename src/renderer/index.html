@@ -11,7 +11,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; form-action 'self'; base-uri 'none'; object-src 'none';">
   <title>Prateek-Term</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
@@ -20,6 +20,7 @@
   <div id="titlebar">
     <div class="titlebar-drag-region">
       <span class="titlebar-app-name">Prateek-Term</span>
+      <span id="titlebar-identity" class="titlebar-identity hidden"></span>
     </div>
     <div class="titlebar-buttons">
       <button id="btn-toggle-sidebar" title="Toggle Sidebar (⌘B)">
@@ -134,9 +135,16 @@
       <!-- Tag filter chips -->
       <div id="sidebar-tag-filters" class="sidebar-tag-filters"></div>
 
+      <!-- Web: why the selected lab shows no devices (labs-ui.js) -->
+      <div id="lab-offline-notice" class="lab-offline-notice hidden" role="status"></div>
+
       <!-- Grouped hosts list -->
       <div id="sidebar-hosts-list" class="sidebar-hosts-list"></div>
     </div>
+
+    <!-- Drag to resize the sidebar; double-click resets; arrow keys when focused -->
+    <div id="sidebar-resizer" class="sidebar-resizer" role="separator" aria-orientation="vertical"
+         aria-label="Resize sidebar" tabindex="0" title="Drag to resize · double-click to reset"></div>
 
     <!-- Terminal Container -->
     <div id="terminal-container"></div>
@@ -937,6 +945,24 @@
             </svg>
             AI / MCP
           </button>
+          <button class="settings-nav-item hidden" data-tab="lab">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+              <circle cx="9" cy="7" r="4"></circle>
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+              <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+            Lab
+          </button>
+          <button class="settings-nav-item hidden" data-tab="labs">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="3" width="20" height="7" rx="1.5"></rect>
+              <rect x="2" y="14" width="20" height="7" rx="1.5"></rect>
+              <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
+              <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
+            </svg>
+            Labs
+          </button>
           <button class="settings-nav-item" data-tab="developer">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="16 18 22 12 16 6"></polyline>
@@ -1188,6 +1214,11 @@
           </div>
 
           <!-- Developer -->
+          <!-- Web only: lab name and members (filled by members-ui.js) -->
+          <div class="settings-panel" id="settings-tab-lab"></div>
+          <!-- Web only, hub admins: every lab on this hub (filled by labs-ui.js) -->
+          <div class="settings-panel" id="settings-tab-labs"></div>
+
           <div class="settings-panel" id="settings-tab-developer">
             <section class="settings-section">
               <h3 class="settings-section-title">Debug &amp; Diagnostics</h3>
@@ -1285,6 +1316,8 @@
     </div>
   </div>
 
+  <script src="js/members-ui.js"></script>
+  <script src="js/labs-ui.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -960,8 +960,10 @@ function saveProfiles(profiles) {
   const p = getProfilesPath();
   try {
     const dir = path.dirname(p);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(p, JSON.stringify(profiles, null, 2), 'utf-8');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Saved passwords live here: owner-only, and an older 0644 file is tightened (mode only applies on create).
+    fs.writeFileSync(p, JSON.stringify(profiles, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    try { fs.chmodSync(p, 0o600); } catch (e) { dbgLog(`[profiles] could not restrict "${p}" to 0600: ${e.message}`); }
     dbgLog(`[profiles] saved ${profiles.length} profiles to "${p}"`);
   } catch (e) {
     dbgLog(`[profiles] ERROR saving to "${p}": ${e.message}`);

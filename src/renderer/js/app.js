@@ -413,6 +413,9 @@ function applyTheme(themeId) {
 
 // ===== Local Terminal Profile =====
 const LOCAL_PROFILE_ID = '__local__';
+// Profile values used as CSS class names / object keys (profiles may come from a remote lab).
+const PROFILE_PROTOCOLS = new Set(['ssh', 'telnet', 'ftp', 'serial', 'local']);
+const SSH_MODES = new Set(['terminal', 'sftp', 'scp']);
 
 function getLocalProfile() {
   let localProfile = state.profiles.find(p => p.id === LOCAL_PROFILE_ID);
@@ -448,6 +451,12 @@ const state = {
   editingActionId: null, // null = new action, string id = editing existing
 
   groups: [],  // Array<Group>
+  // Sidebar multi-select (for deleting several profiles at once).
+  selectedProfileIds: new Set(),
+  selectionAnchor: null,
+  // Web lab only: {me, admin, items: {profileId: {holder, start, until}}}; null on desktop.
+  reservations: null,
+  resvClockOffset: 0,  // server time − this browser's time, so countdowns follow the server
   settings: {
     autoGroupByProtocol: true,  // Toggle in Settings
   },
@@ -927,7 +936,8 @@ async function createTab(options = {}) {
   const defaultName = isSerial
     ? `${(options.connectionProfile?.serialPort || 'serial').split('/').pop()} @ ${options.connectionProfile?.baudRate || '115200'}`
     : (protocol === 'local' ? 'Terminal' : options.host || 'Connection');
-  const name = options.name || defaultName;
+  // Web, more than one lab: "<lab> · <name>" (labs-ui.js).
+  const name = typeof labTabTitle === 'function' ? labTabTitle(options.name || defaultName) : (options.name || defaultName);
 
   const pane = document.createElement('div');
   pane.className = 'terminal-pane';
@@ -999,6 +1009,7 @@ async function createTab(options = {}) {
     let serialResult;
     try {
       serialResult = await window.terminalAPI.serialConnect({
+        profileId: cp.id,   // web: the server opens the stored profile's port (desktop ignores it)
         port: cp.serialPort,
         baudRate: cp.baudRate,
         dataBits: cp.dataBits,
@@ -2698,6 +2709,7 @@ async function reconnectTab(tab) {
     if (tab.isSerial) {
       const cp = tab.connectionProfile;
       const serialResult = await window.terminalAPI.serialConnect({
+        profileId: cp.id,
         port:     cp.serialPort,
         baudRate: cp.baudRate,
         dataBits: cp.dataBits,
@@ -2919,6 +2931,80 @@ async function persistSidebarCollapsed(collapsed) {
   }
 }
 
+// ===== Sidebar width (drag the divider) =====
+
+const SIDEBAR_DEFAULT_WIDTH = 220;
+const SIDEBAR_MIN_WIDTH = 160;
+const SIDEBAR_MAX_WIDTH = 600;
+
+/** A usable sidebar width in px: 160–600, at most 60% of the window; bad input → default. */
+function clampSidebarWidth(px, windowWidth) {
+  const n = Number(px);
+  if (px == null || !Number.isFinite(n)) return SIDEBAR_DEFAULT_WIDTH;
+  const max = Math.min(SIDEBAR_MAX_WIDTH, Math.floor(windowWidth * 0.6));
+  return Math.round(Math.max(SIDEBAR_MIN_WIDTH, Math.min(n, max)));
+}
+
+function applySidebarWidth(px) {
+  const width = clampSidebarWidth(px, window.innerWidth);
+  dom.hostsSidebar.style.setProperty('--sidebar-width', `${width}px`);
+  return width;
+}
+
+/** Read-modify-write, like persistSidebarCollapsed, so no other setting is clobbered. */
+async function persistSidebarWidth(width) {
+  try {
+    const s = await window.terminalAPI.loadSettings();
+    s.sidebarWidth = width;
+    await window.terminalAPI.saveSettings(s);
+  } catch (e) {
+    try { window.terminalAPI.logRendererError(`persistSidebarWidth failed: ${e?.message || e}`); } catch {}
+  }
+}
+
+/** Drag (or arrow keys on) the divider to resize; double-click resets to the default. */
+function setupSidebarResizer() {
+  const handle = document.getElementById('sidebar-resizer');
+  if (!handle) return;
+  let startX = 0; let startW = 0; let frame = 0;
+  const current = () => Math.round(dom.hostsSidebar.getBoundingClientRect().width);
+  // The window resize handler refits the active terminal; once per frame is plenty.
+  const refit = () => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+  };
+  handle.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    startX = e.clientX;
+    startW = current();
+    handle.setPointerCapture(e.pointerId);
+    document.body.classList.add('sidebar-resizing');
+    e.preventDefault();
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    applySidebarWidth(startW + e.clientX - startX);
+    refit();
+  });
+  const end = (e) => {
+    if (!handle.hasPointerCapture(e.pointerId)) return;
+    handle.releasePointerCapture(e.pointerId);
+    document.body.classList.remove('sidebar-resizing');
+    persistSidebarWidth(current());
+    refit();
+  };
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  handle.addEventListener('dblclick', () => { persistSidebarWidth(applySidebarWidth(SIDEBAR_DEFAULT_WIDTH)); refit(); });
+  handle.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -16, ArrowRight: 16 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    persistSidebarWidth(applySidebarWidth(current() + step));
+    refit();
+  });
+}
+
 function toggleSidebar() {
   applySidebarCollapsed(!state.sidebarCollapsed);
   persistSidebarCollapsed(state.sidebarCollapsed);
@@ -2986,6 +3072,59 @@ function renderSidebarTagFilters() {
 
     dom.sidebarTagFilters.appendChild(chip);
   });
+}
+
+/** The sidebar group header; label is plain text (escaped here). */
+function sidebarGroupHeaderHtml(label, count) {
+  return `
+      <svg class="group-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+        <polyline points="6 9 12 15 18 9"></polyline>
+      </svg>
+      ${escapeHtml(label)}
+      <span class="group-count">${escapeHtml(String(count))}</span>
+    `;
+}
+
+/** A profile's first enabled dynamic (SOCKS5) port forward with a local port, if any. */
+function socksForward(profile) {
+  return (Array.isArray(profile.portForwards) ? profile.portForwards : []).find(
+    (r) => r && r.enabled && r.type === 'dynamic' && r.localPort
+  );
+}
+
+/** One tag dot per tag; name and color are profile data (escaped). */
+function tagDotsHtml(tags) {
+  return (Array.isArray(tags) ? tags : []).map((t) =>
+    `<span class="host-tag-dot" style="background:${escapeHtml(t && t.color)}" title="${escapeHtml(t && t.name)}"></span>`
+  ).join('');
+}
+
+/**
+ * A sidebar host row. A profile may come from a remote lab (an untrusted
+ * peer): every field is escaped, and proto must already be safeProtocol()'s.
+ */
+function sidebarHostHtml(profile, proto, resvHtml) {
+  const socksPf = socksForward(profile);
+  const chromeLaunchHtml = socksPf
+    ? `<button class="host-chrome-launch"
+               title="Launch Chrome via SOCKS5 proxy (127.0.0.1:${escapeHtml(String(socksPf.localPort))})">
+         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+       </button>`
+    : '';
+  return `
+        <span class="host-dot ${escapeHtml(proto)}"></span>
+        <div class="host-info">
+          <span class="host-label">${escapeHtml(profile.name || profile.host)}</span>
+          <span class="host-address">${escapeHtml(profile.username ? profile.username + '@' : '')}${escapeHtml(profile.host)}</span>
+        </div>
+        <div class="host-tags">
+          ${tagDotsHtml(profile.tags)}
+          ${chromeLaunchHtml}
+          <span class="host-resv-slot">${resvHtml}</span>
+          <button class="host-ai-toggle${profile.aiEnabled ? ' active' : ''}"
+                  title="${profile.aiEnabled ? 'AI/MCP access on — click to disable' : 'AI/MCP access off — click to enable'}">AI</button>
+        </div>
+      `;
 }
 
 function renderSidebarHosts() {
@@ -3072,7 +3211,7 @@ function renderSidebarHosts() {
   // Group by protocol
   const groups = { ssh: [], telnet: [], ftp: [] };
   profiles.forEach((p) => {
-    const key = p.protocol || 'ssh';
+    const key = safeProtocol(p.protocol);
     if (!groups[key]) groups[key] = [];
     groups[key].push(p);
   });
@@ -3093,13 +3232,7 @@ function renderSidebarHosts() {
 
     const header = document.createElement('div');
     header.className = 'sidebar-group-header' + (isCollapsed ? ' collapsed' : '');
-    header.innerHTML = `
-      <svg class="group-chevron" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-        <polyline points="6 9 12 15 18 9"></polyline>
-      </svg>
-      ${protocolLabels[proto] || proto.toUpperCase()}
-      <span class="group-count">${items.length}</span>
-    `;
+    header.innerHTML = sidebarGroupHeaderHtml(protocolLabels[proto] || proto.toUpperCase(), items.length);
 
     header.addEventListener('click', () => {
       state.collapsedGroups[proto] = !state.collapsedGroups[proto];
@@ -3114,37 +3247,11 @@ function renderSidebarHosts() {
     items.forEach((profile) => {
       const host = document.createElement('div');
       host.className = 'sidebar-host';
+      host.dataset.profileId = profile.id;
 
-      const tagDots = (profile.tags || []).map((t) =>
-        `<span class="host-tag-dot" style="background:${escapeHtml(t.color)}" title="${escapeHtml(t.name)}"></span>`
-      ).join('');
-
-      // Show a Chrome-launch icon when the profile has an enabled dynamic
-      // (SOCKS5) port-forward rule — lets the user launch Chrome via the proxy
-      // straight from the sidebar without opening the profile editor.
-      const socksPf = (profile.portForwards || []).find(
-        (r) => r.enabled && r.type === 'dynamic' && r.localPort
-      );
-      const chromeLaunchHtml = socksPf
-        ? `<button class="host-chrome-launch"
-                   title="Launch Chrome via SOCKS5 proxy (127.0.0.1:${escapeHtml(String(socksPf.localPort))})">
-             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
-           </button>`
-        : '';
-
-      host.innerHTML = `
-        <span class="host-dot ${proto}"></span>
-        <div class="host-info">
-          <span class="host-label">${escapeHtml(profile.name || profile.host)}</span>
-          <span class="host-address">${escapeHtml(profile.username ? profile.username + '@' : '')}${escapeHtml(profile.host)}</span>
-        </div>
-        <div class="host-tags">
-          ${tagDots}
-          ${chromeLaunchHtml}
-          <button class="host-ai-toggle${profile.aiEnabled ? ' active' : ''}"
-                  title="${profile.aiEnabled ? 'AI/MCP access on — click to disable' : 'AI/MCP access off — click to enable'}">AI</button>
-        </div>
-      `;
+      // An enabled dynamic (SOCKS5) forward gets a Chrome-launch icon in the row.
+      const socksPf = socksForward(profile);
+      host.innerHTML = sidebarHostHtml(profile, proto, reservationRingHtml(reservationView(state.reservations, profile.id, resvNow())));
 
       // AI toggle — stop propagation so dblclick/contextmenu don't fire
       const aiToggle = host.querySelector('.host-ai-toggle');
@@ -3184,6 +3291,16 @@ function renderSidebarHosts() {
           }
         });
       }
+
+      host.classList.toggle('selected', state.selectedProfileIds.has(profile.id));
+      // Select: click / ⌘-or-Ctrl-click to add or remove / Shift-click for a range.
+      host.addEventListener('click', (e) => {
+        if (profile.id === LOCAL_PROFILE_ID) return;
+        const r = nextSelection(state.selectedProfileIds, visibleHostIds(), state.selectionAnchor, profile.id,
+          { toggle: e.metaKey || e.ctrlKey, range: e.shiftKey });
+        if (e.shiftKey) e.preventDefault(); // no text selection on Shift-click
+        setProfileSelection(r.selected, r.anchor);
+      });
 
       host.addEventListener('dblclick', () => {
         quickConnect(profile);
@@ -3406,7 +3523,111 @@ function cloneProfile(profile) {
   if (dom.connName) { dom.connName.focus(); dom.connName.select(); }
 }
 
+// ===== Sidebar multi-select → delete several profiles at once =====
+
+/**
+ * The selection after a click on `clickedId`. Pure: returns a new Set.
+ * toggle (⌘/Ctrl): add or remove one; range (Shift): anchor..clicked in `orderedIds`;
+ * otherwise just the clicked one. The anchor moves except on a range.
+ */
+function nextSelection(selected, orderedIds, anchorId, clickedId, opts) {
+  const { toggle = false, range = false } = opts || {};
+  const a = orderedIds.indexOf(anchorId);
+  const b = orderedIds.indexOf(clickedId);
+  if (range && a !== -1 && b !== -1) {
+    return { selected: new Set(orderedIds.slice(Math.min(a, b), Math.max(a, b) + 1)), anchor: anchorId };
+  }
+  if (toggle) {
+    const next = new Set(selected);
+    if (next.has(clickedId)) next.delete(clickedId); else next.add(clickedId);
+    return { selected: next, anchor: clickedId };
+  }
+  return { selected: new Set([clickedId]), anchor: clickedId };
+}
+
+/** The one confirmation for deleting `names` (list shortened after 10). */
+function deleteConfirmText(names, isWeb) {
+  const shown = names.slice(0, 10).map((n) => `• ${n}`);
+  if (names.length > 10) shown.push(`…and ${names.length - 10} more`);
+  const head = `Delete ${names.length} profile${names.length === 1 ? '' : 's'}?`;
+  const warn = isWeb ? '\n\nThe profile list is shared: this deletes them for everyone on this server.' : '';
+  return `${head}${warn}\n\n${shown.join('\n')}`;
+}
+
+/** Host ids in the order shown, skipping collapsed groups and the built-in local terminal. */
+function visibleHostIds() {
+  return [...document.querySelectorAll('.sidebar-host[data-profile-id]')]
+    .filter((el) => el.offsetParent !== null && el.dataset.profileId !== LOCAL_PROFILE_ID)
+    .map((el) => el.dataset.profileId);
+}
+
+function setProfileSelection(selected, anchor = state.selectionAnchor) {
+  state.selectedProfileIds = selected;
+  state.selectionAnchor = anchor;
+  document.querySelectorAll('.sidebar-host[data-profile-id]').forEach((el) => {
+    el.classList.toggle('selected', selected.has(el.dataset.profileId));
+  });
+}
+
+function deleteSelectedProfiles() {
+  const ids = state.selectedProfileIds;
+  const doomed = state.profiles.filter((p) => ids.has(p.id) && p.id !== LOCAL_PROFILE_ID);
+  if (!doomed.length) return;
+  if (!confirm(deleteConfirmText(doomed.map((p) => p.name || p.host), !!window.terminalAPI.isWeb))) return;
+  const gone = new Set(doomed.map((p) => p.id));
+  state.profiles = state.profiles.filter((p) => !gone.has(p.id));
+  setProfileSelection(new Set(), null);
+  saveAllProfiles();
+  renderProfilesList();
+}
+
+function showMultiSelectMenu(e) {
+  dismissContextMenu();
+  const menu = document.createElement('div');
+  menu.className = 'context-menu';
+  menu.style.left = `${e.clientX}px`;
+  menu.style.top = `${e.clientY}px`;
+  const item = (text, cls, onClick) => {
+    const el = document.createElement('div');
+    el.className = `context-menu-item ${cls}`.trim();
+    el.textContent = text;
+    el.addEventListener('click', () => { dismissContextMenu(); onClick(); });
+    menu.appendChild(el);
+  };
+  item(`Delete ${state.selectedProfileIds.size} profiles…`, 'danger', deleteSelectedProfiles);
+  item('Clear selection', '', () => setProfileSelection(new Set(), null));
+  document.body.appendChild(menu);
+  const rect = menu.getBoundingClientRect();
+  if (rect.right > window.innerWidth) menu.style.left = `${window.innerWidth - rect.width - 8}px`;
+  if (rect.bottom > window.innerHeight) menu.style.top = `${window.innerHeight - rect.height - 8}px`;
+  setTimeout(() => {
+    document.addEventListener('click', dismissContextMenu, { once: true });
+    document.addEventListener('contextmenu', dismissContextMenu, { once: true });
+  }, 0);
+}
+
+/** Delete (or ⌘/Ctrl+Backspace) deletes the selection; Esc clears it. Never while typing. */
+function setupSidebarSelectionKeys() {
+  document.addEventListener('keydown', (e) => {
+    if (!state.selectedProfileIds.size) return;
+    const t = e.target;
+    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return; // xterm types into a textarea
+    if (document.querySelector('.modal:not(.hidden)')) return; // a dialog is open
+    if (e.key === 'Delete' || (e.key === 'Backspace' && (e.metaKey || e.ctrlKey))) {
+      e.preventDefault();
+      deleteSelectedProfiles();
+    } else if (e.key === 'Escape') {
+      setProfileSelection(new Set(), null);
+    }
+  });
+}
+
 function showHostContextMenu(e, profile) {
+  // Right-click inside a multi-selection acts on the whole selection.
+  if (state.selectedProfileIds.size > 1 && state.selectedProfileIds.has(profile.id)) {
+    showMultiSelectMenu(e);
+    return;
+  }
   // Remove any existing context menu
   dismissContextMenu();
 
@@ -3475,6 +3696,7 @@ function showHostContextMenu(e, profile) {
   });
 
   menu.appendChild(connectItem);
+  reservationMenuItems(profile).forEach((el) => menu.appendChild(el));
   menu.appendChild(editItem);
   menu.appendChild(cloneItem);
   menu.appendChild(deleteItem);
@@ -3499,6 +3721,154 @@ function showHostContextMenu(e, profile) {
 function dismissContextMenu() {
   const existing = document.querySelector('.context-menu');
   if (existing) existing.remove();
+}
+
+// ===== Device reservations (web lab only) =====
+// The server (src/web/reservations.js) enforces the lock; this only shows it
+// and offers reserve / extend / release. Desktop: state.reservations stays null
+// and none of this renders.
+
+const RESV_CHOICES = [[30, '30m'], [60, '1h'], [120, '2h'], [240, '4h']];
+const RESV_WARN_MINS = 5;
+const resvNow = () => Date.now() + state.resvClockOffset;
+
+/** What the sidebar shows for one profile, or null when it is free. Pure. */
+function reservationView(resv, profileId, nowMs) {
+  const r = resv && resv.items && resv.items[profileId];
+  if (!r || r.until <= nowMs) return null;
+  const left = r.until - nowMs;
+  const minsLeft = Math.max(1, Math.ceil(left / 60000));
+  return {
+    mine: r.holder === resv.me,
+    holder: r.holder,
+    minsLeft,
+    fraction: Math.min(1, left / Math.max(1, r.until - r.start)),
+    label: minsLeft < 60 ? `${minsLeft} min`
+      : minsLeft % 60 ? `${Math.floor(minsLeft / 60)} h ${minsLeft % 60} min` : `${minsLeft / 60} h`,
+  };
+}
+
+/** A ring that empties as time runs out; someone else's carries a lock. */
+function reservationRingHtml(v) {
+  if (!v) return '';
+  const c = 31.42; // 2π × r(5)
+  const cls = `${v.mine ? 'mine' : 'theirs'}${v.minsLeft <= 5 ? ' ending' : ''}`;
+  const title = v.mine ? `Reserved by you: ${v.label} left` : `Locked: reserved by ${v.holder}, ${v.label} left`;
+  const lock = v.mine ? '' : '<g class="resv-lock"><rect x="5" y="6.6" width="4" height="3" rx="0.6"></rect><path d="M5.9 6.6V5.8a1.1 1.1 0 0 1 2.2 0v0.8"></path></g>';
+  return `<span class="host-resv ${cls}" title="${escapeHtml(title)}"><svg width="14" height="14" viewBox="0 0 14 14">`
+    + '<circle class="resv-track" cx="7" cy="7" r="5"></circle>'
+    + `<circle class="resv-left" cx="7" cy="7" r="5" stroke-dasharray="${c}" stroke-dashoffset="${(c * (1 - v.fraction)).toFixed(2)}" transform="rotate(-90 7 7)"></circle>`
+    + `${lock}</svg></span>`;
+}
+
+function refreshReservationRings() {
+  document.querySelectorAll('.sidebar-host[data-profile-id]').forEach((el) => {
+    const slot = el.querySelector('.host-resv-slot');
+    if (slot) slot.innerHTML = reservationRingHtml(reservationView(state.reservations, el.dataset.profileId, resvNow()));
+  });
+}
+
+async function resvAction(fn) {
+  dismissContextMenu();
+  try { await fn(); } catch (err) { alert(err.message || String(err)); }
+}
+
+/** Context-menu rows for a profile: reserve, or extend/release, or who holds it. */
+function reservationMenuItems(profile) {
+  if (!state.reservations) return [];
+  const api = window.terminalAPI;
+  const v = reservationView(state.reservations, profile.id, resvNow());
+  const row = (text, cls = '') => {
+    const el = document.createElement('div');
+    el.className = `context-menu-item ${cls}`.trim();
+    el.textContent = text;
+    return el;
+  };
+  const durationRow = (label) => {
+    const el = row(`${label}:`, 'resv-row');
+    RESV_CHOICES.forEach(([mins, text]) => {
+      const b = document.createElement('button');
+      b.className = 'resv-choice';
+      b.textContent = text;
+      b.addEventListener('click', (e) => { e.stopPropagation(); resvAction(() => api.reserveDevice(profile.id, mins)); });
+      el.appendChild(b);
+    });
+    return el;
+  };
+  if (!v) return [durationRow('Reserve')];
+  if (v.mine) {
+    const release = row('Release reservation');
+    release.addEventListener('click', () => resvAction(() => api.releaseDevice(profile.id)));
+    return [durationRow(`Extend (${v.label} left)`), release];
+  }
+  const items = [row(`Locked: ${v.holder}, ${v.label} left`, 'disabled')];
+  if (state.reservations.admin) {
+    const force = row('Release reservation (admin)', 'danger');
+    force.addEventListener('click', () => {
+      if (confirm(`Release ${v.holder}'s reservation on "${profile.name || profile.host}"?`)) {
+        resvAction(() => api.releaseDevice(profile.id));
+      } else dismissContextMenu();
+    });
+    items.push(force);
+  }
+  return items;
+}
+
+/** Option (b): someone reserved a device you are on — say so in that tab; it stays open. */
+function warnTabsOnReservedDevices() {
+  state.tabs.forEach((tab) => {
+    const id = tab.connectionProfile && tab.connectionProfile.id;
+    const r = id && state.reservations.items[id];
+    if (!r || r.holder === state.reservations.me || tab._resvWarned === `${r.holder}:${r.start}`) return;
+    tab._resvWarned = `${r.holder}:${r.start}`;
+    const v = reservationView(state.reservations, id, resvNow());
+    if (v) tab.term.write(`\r\n\x1b[33m[${r.holder} reserved this device for ${v.label}. This session stays open; new connections are blocked until the reservation ends.]\x1b[0m\r\n`);
+  });
+}
+
+/** A few minutes before your own reservation ends, offer to extend it. */
+function warnReservationsEnding() {
+  if (!state.reservations) return;
+  Object.entries(state.reservations.items).forEach(([id, r]) => {
+    const v = reservationView(state.reservations, id, resvNow());
+    if (!v || !v.mine || v.minsLeft > RESV_WARN_MINS) return;
+    const key = `resv-warn-${id}-${r.until}`;
+    if (document.getElementById(key)) return;
+    document.querySelectorAll(`.resv-banner[data-profile-id="${CSS.escape(id)}"]`).forEach((b) => b.remove());
+    const profile = state.profiles.find((p) => p.id === id);
+    const bar = document.createElement('div');
+    bar.className = 'resv-banner';
+    bar.id = key;
+    bar.dataset.profileId = id;
+    bar.setAttribute('role', 'alert');
+    const text = document.createElement('span');
+    text.textContent = `Your reservation of "${profile ? profile.name || profile.host : id}" ends in ${v.label}.`;
+    const extend = document.createElement('button');
+    extend.textContent = 'Extend 30 min';
+    extend.addEventListener('click', () => { bar.remove(); resvAction(() => window.terminalAPI.reserveDevice(id, 30)); });
+    const close = document.createElement('button');
+    close.textContent = 'Dismiss';
+    close.addEventListener('click', () => bar.remove());
+    bar.append(text, extend, close);
+    document.body.appendChild(bar);
+  });
+}
+
+async function initReservations() {
+  const api = window.terminalAPI;
+  if (!api.isWeb || typeof api.listReservations !== 'function') return;
+  const apply = (list) => {
+    if (!list || !list.items) return;
+    state.reservations = { ...(state.reservations || {}), ...list };
+    state.resvClockOffset = (list.now || Date.now()) - Date.now();
+    refreshReservationRings();
+    warnTabsOnReservedDevices();
+    warnReservationsEnding();
+  };
+  apply(await api.listReservations());
+  api.onReservationsChanged(apply);
+  // ponytail: a 30 s tick is enough for minute-level countdowns.
+  setInterval(() => { refreshReservationRings(); warnReservationsEnding(); }, 30000);
 }
 
 // ===== Tag Context Menu (Rename / Delete) =====
@@ -3843,6 +4213,42 @@ function setProxyAuthType(type) {
   dom.proxyPasswordRow.classList.toggle('hidden', type !== 'password');
 }
 
+/** One port-forward rule row; the rule is profile data, so every value is escaped. */
+function pfRuleHtml(rule) {
+  const isDynamic = rule.type === 'dynamic';
+  return `
+      <input type="checkbox" class="pf-toggle" title="Enable this rule" ${rule.enabled ? 'checked' : ''}>
+      <select class="pf-type-select">
+        <option value="dynamic"  ${rule.type === 'dynamic'  ? 'selected' : ''}>SOCKS5 Dynamic</option>
+        <option value="local"    ${rule.type === 'local'    ? 'selected' : ''}>Local Forward</option>
+        <option value="remote"   ${rule.type === 'remote'   ? 'selected' : ''}>Remote Forward</option>
+      </select>
+      <span class="pf-label">Port</span>
+      <input type="number" class="pf-local-port" placeholder="1080" min="1" max="65535" value="${escapeHtml(rule.localPort || '')}">
+      <span class="pf-sep pf-arrow ${isDynamic ? 'hidden' : ''}">→</span>
+      <input type="text"   class="pf-remote-host ${isDynamic ? 'hidden' : ''}" placeholder="192.168.2.120" value="${escapeHtml(rule.remoteHost || '')}">
+      <span class="pf-sep ${isDynamic ? 'hidden' : ''}">:</span>
+      <input type="number" class="pf-remote-port ${isDynamic ? 'hidden' : ''}" placeholder="80" min="1" max="65535" value="${escapeHtml(rule.remotePort || '')}">
+      <button type="button" class="btn-pf-remove" title="Remove rule">×</button>
+    `;
+}
+
+/** The SOCKS5 filter row of a dynamic rule. */
+function pfFilterRowHtml(rule) {
+  const fMode = rule.proxyFilterMode || 'none';
+  return `
+        <span class="pf-label" style="opacity:0.6;font-size:11px;width:auto;">Filter</span>
+        <div class="pf-filter-btns">
+          <button type="button" class="pf-filter-btn${fMode==='none'?' active':''}" data-fmode="none">All traffic</button>
+          <button type="button" class="pf-filter-btn${fMode==='include'?' active':''}" data-fmode="include">Include only</button>
+          <button type="button" class="pf-filter-btn${fMode==='exclude'?' active':''}" data-fmode="exclude">Exclude</button>
+        </div>
+        <input type="text" class="pf-filter-list${fMode==='none'?' hidden':''}"
+               placeholder="192.168.2.0/24, *.company.com, 10.0.0.5"
+               value="${escapeHtml(rule.proxyFilterList || '')}">
+      `;
+}
+
 function renderPfRules() {
   dom.pfRulesList.innerHTML = '';
   state.currentPortForwards.forEach((rule, idx) => {
@@ -3851,21 +4257,7 @@ function renderPfRules() {
 
     const isDynamic = rule.type === 'dynamic';
 
-    row.innerHTML = `
-      <input type="checkbox" class="pf-toggle" title="Enable this rule" ${rule.enabled ? 'checked' : ''}>
-      <select class="pf-type-select">
-        <option value="dynamic"  ${rule.type === 'dynamic'  ? 'selected' : ''}>SOCKS5 Dynamic</option>
-        <option value="local"    ${rule.type === 'local'    ? 'selected' : ''}>Local Forward</option>
-        <option value="remote"   ${rule.type === 'remote'   ? 'selected' : ''}>Remote Forward</option>
-      </select>
-      <span class="pf-label">Port</span>
-      <input type="number" class="pf-local-port" placeholder="1080" min="1" max="65535" value="${rule.localPort || ''}">
-      <span class="pf-sep pf-arrow ${isDynamic ? 'hidden' : ''}">→</span>
-      <input type="text"   class="pf-remote-host ${isDynamic ? 'hidden' : ''}" placeholder="192.168.2.120" value="${rule.remoteHost || ''}">
-      <span class="pf-sep ${isDynamic ? 'hidden' : ''}">:</span>
-      <input type="number" class="pf-remote-port ${isDynamic ? 'hidden' : ''}" placeholder="80" min="1" max="65535" value="${rule.remotePort || ''}">
-      <button type="button" class="btn-pf-remove" title="Remove rule">×</button>
-    `;
+    row.innerHTML = pfRuleHtml(rule);
 
     // enable/disable toggle
     row.querySelector('.pf-toggle').addEventListener('change', (e) => {
@@ -3904,17 +4296,7 @@ function renderPfRules() {
       const fMode = rule.proxyFilterMode || 'none';
       const filterRow = document.createElement('div');
       filterRow.className = 'pf-filter-row';
-      filterRow.innerHTML = `
-        <span class="pf-label" style="opacity:0.6;font-size:11px;width:auto;">Filter</span>
-        <div class="pf-filter-btns">
-          <button type="button" class="pf-filter-btn${fMode==='none'?' active':''}" data-fmode="none">All traffic</button>
-          <button type="button" class="pf-filter-btn${fMode==='include'?' active':''}" data-fmode="include">Include only</button>
-          <button type="button" class="pf-filter-btn${fMode==='exclude'?' active':''}" data-fmode="exclude">Exclude</button>
-        </div>
-        <input type="text" class="pf-filter-list${fMode==='none'?' hidden':''}"
-               placeholder="192.168.2.0/24, *.company.com, 10.0.0.5"
-               value="${(rule.proxyFilterList || '').replace(/"/g, '&quot;')}">
-      `;
+      filterRow.innerHTML = pfFilterRowHtml(rule);
       filterRow.querySelectorAll('.pf-filter-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
           const newMode = btn.dataset.fmode;
@@ -4149,9 +4531,7 @@ function populateForm(profile) {
     // Port list will be populated by updateProtocolSections → populateSerialPorts
     // then we select the saved port once the list loads
     window.terminalAPI.listSerialPorts().then((ports) => {
-      dom.serialPort.innerHTML = ports.length
-        ? ports.map((p) => `<option value="${escapeHtml(p.path)}"${p.path === profile.serialPort ? ' selected' : ''}>${p.manufacturer ? escapeHtml(p.path) + ' — ' + escapeHtml(p.manufacturer) : escapeHtml(p.path)}</option>`).join('')
-        : `<option value="${profile.serialPort || ''}">${profile.serialPort || 'No ports found'}</option>`;
+      dom.serialPort.innerHTML = serialPortOptionsHtml(ports, profile.serialPort);
     }).catch(() => {});
   }
 
@@ -4168,7 +4548,11 @@ function populateForm(profile) {
 // ===== Profile Management =====
 
 async function loadProfiles() {
-  state.profiles = await window.terminalAPI.loadProfiles();
+  // labs-ui.js: null when a lab switch overtook this load (never show one lab's
+  // devices under another); [] while the selected lab is offline.
+  const profiles = typeof loadLabProfiles === 'function' ? await loadLabProfiles() : await window.terminalAPI.loadProfiles();
+  if (!profiles) return;
+  state.profiles = profiles;
   renderProfilesList();
   renderSidebarTagFilters();
   renderSidebarHosts();
@@ -4185,6 +4569,28 @@ async function saveAllProfiles() {
     const updated = state.profiles.find(p => p.id === tab.connectionProfile.id);
     if (updated) tab.connectionProfile = { ...updated };
   });
+}
+
+/** A connection-manager row; every profile field is escaped, protocol and sshMode allowlisted. */
+function profileItemHtml(profile) {
+  const proto = safeProtocol(profile.protocol);
+  const mode = safeSshMode(profile.sshMode);
+  const modeBadge = proto === 'ssh' && mode !== 'terminal'
+    ? `<span class="profile-mode-badge ${mode}">${mode.toUpperCase()}</span>` : '';
+  return `
+      <div class="profile-icon ${proto}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 2H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1z"></path>
+          <circle cx="7" cy="7" r="1" fill="currentColor"></circle>
+        </svg>
+      </div>
+      <div class="profile-item-info">
+        <span class="profile-name">${escapeHtml(profile.name)}</span>
+        <span class="profile-host">${escapeHtml(profile.username ? profile.username + '@' : '')}${escapeHtml(profile.host)}${profile.port ? ':' + escapeHtml(String(profile.port)) : ''}</span>
+      </div>
+      <div class="host-tags">${tagDotsHtml(profile.tags)}</div>
+      ${modeBadge}
+    `;
 }
 
 function renderProfilesList() {
@@ -4231,30 +4637,7 @@ function renderProfilesList() {
     }
     item.dataset.profileId = profile.id;
 
-    const iconClass = profile.protocol === 'ssh' ? 'ssh' : profile.protocol;
-    let modeBadge = '';
-    if (profile.protocol === 'ssh' && profile.sshMode && profile.sshMode !== 'terminal') {
-      modeBadge = `<span class="profile-mode-badge ${profile.sshMode}">${profile.sshMode.toUpperCase()}</span>`;
-    }
-
-    const tagDots = (profile.tags || []).map((t) =>
-      `<span class="host-tag-dot" style="background:${escapeHtml(t.color)}" title="${escapeHtml(t.name)}"></span>`
-    ).join('');
-
-    item.innerHTML = `
-      <div class="profile-icon ${iconClass}">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M21 2H3a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h18a1 1 0 0 0 1-1V3a1 1 0 0 0-1-1z"></path>
-          <circle cx="7" cy="7" r="1" fill="currentColor"></circle>
-        </svg>
-      </div>
-      <div class="profile-item-info">
-        <span class="profile-name">${escapeHtml(profile.name)}</span>
-        <span class="profile-host">${escapeHtml(profile.username ? profile.username + '@' : '')}${escapeHtml(profile.host)}${profile.port ? ':' + escapeHtml(String(profile.port)) : ''}</span>
-      </div>
-      <div class="host-tags">${tagDots}</div>
-      ${modeBadge}
-    `;
+    item.innerHTML = profileItemHtml(profile);
 
     item.addEventListener('click', () => selectProfile(profile));
     item.addEventListener('dblclick', () => {
@@ -4465,16 +4848,21 @@ function saveConnectionFromBanner(formData, banner) {
 
 // ===== Actions (per-profile custom commands) =====
 
+/** One action row; actions are profile data, so name and id are escaped. */
+function actionRowHtml(action) {
+  return `
+      <span class="action-item-name" title="${escapeHtml(action.name)}">${escapeHtml(action.name)}</span>
+      <button type="button" class="action-item-edit"   data-id="${escapeHtml(action.id)}" title="Edit action">✎</button>
+      <button type="button" class="action-item-delete" data-id="${escapeHtml(action.id)}" title="Delete action">✕</button>
+    `;
+}
+
 function renderActionsList() {
   dom.actionsList.innerHTML = '';
   state.currentActions.forEach(action => {
     const row = document.createElement('div');
     row.className = 'action-item';
-    row.innerHTML = `
-      <span class="action-item-name" title="${escapeHtml(action.name)}">${escapeHtml(action.name)}</span>
-      <button type="button" class="action-item-edit"   data-id="${action.id}" title="Edit action">✎</button>
-      <button type="button" class="action-item-delete" data-id="${action.id}" title="Delete action">✕</button>
-    `;
+    row.innerHTML = actionRowHtml(action);
     row.querySelector('.action-item-edit').addEventListener('click', () => openActionEditor(action.id));
     row.querySelector('.action-item-delete').addEventListener('click', () => deleteAction(action.id));
     dom.actionsList.appendChild(row);
@@ -4521,13 +4909,33 @@ function deleteAction(id) {
 
 // ===== Utility =====
 
+/** Text for HTML, in element content or a quoted attribute (quotes are escaped too). null/undefined -> ''. */
 function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
+  return String(text ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+/** A profile's protocol as a class name / group key: a known one, else 'ssh'. */
+function safeProtocol(protocol) {
+  return PROFILE_PROTOCOLS.has(protocol) ? protocol : 'ssh';
+}
+
+/** A profile's SSH mode as a class name: a known one, else 'terminal'. */
+function safeSshMode(mode) {
+  return SSH_MODES.has(mode) ? mode : 'terminal';
 }
 
 // ===== Event Listeners =====
+
+/** The port <option>s for a saved serial profile; the saved port is profile data (escaped). */
+function serialPortOptionsHtml(ports, savedPort) {
+  if (!ports.length) return `<option value="${escapeHtml(savedPort || '')}">${escapeHtml(savedPort || 'No ports found')}</option>`;
+  return ports.map((p) => {
+    const label = p.manufacturer ? `${escapeHtml(p.path)} — ${escapeHtml(p.manufacturer)}` : escapeHtml(p.path);
+    return `<option value="${escapeHtml(p.path)}"${p.path === savedPort ? ' selected' : ''}>${label}</option>`;
+  }).join('');
+}
 
 async function populateSerialPorts() {
   const sel = dom.serialPort;
@@ -5319,6 +5727,7 @@ async function openSettings() {
     }
   }
 
+  if (typeof renderLabSettings === 'function') renderLabSettings().catch(() => {});   // web: Lab tab
   // Web client only: local terminals toggle (the server enforces it; unset = on)
   const webLocalSection = document.getElementById('settings-web-local-section');
   if (webLocalSection && window.terminalAPI.isWeb) {
@@ -5904,7 +6313,7 @@ async function showVersionInTitle() {
   try {
     const vInfo = await window.terminalAPI.getVersionInfo();
     if (!vInfo) return;
-    const titleText = `Prateek-Term v${vInfo.version} (${vInfo.buildNum})`;
+    const titleText = `Prateek-Term ${vInfo.label || `v${vInfo.version} (${vInfo.buildNum})`}`;
     document.title = titleText;
     const appNameEl = document.querySelector('.titlebar-app-name');
     if (appNameEl) appNameEl.textContent = titleText;
@@ -5913,10 +6322,73 @@ async function showVersionInTitle() {
   }
 }
 
+/**
+ * Web only: the sidebar title is the lab's name ("Prateek's Lab") instead of
+ * "Hosts". An admin double-clicks it to rename the lab for everyone.
+ */
+async function initLabTitle() {
+  const api = window.terminalAPI;
+  const el = document.querySelector('#hosts-sidebar .sidebar-title');
+  if (!el || !api.isWeb || typeof api.getLab !== 'function') return;
+  let info = null;
+  const show = (i) => {
+    if (!i || typeof i.name !== 'string') return;
+    info = { ...info, ...i };
+    el.textContent = info.name;
+    el.title = info.admin ? `${info.name} (double-click to rename)` : info.name;
+    el.classList.add('lab-title');
+  };
+  show(await api.getLab());
+  api.onLabChanged(show);
+  el.addEventListener('dblclick', () => {
+    if (!info || !info.admin) return;
+    const input = document.createElement('input');
+    input.className = 'lab-title-input';
+    input.value = info.name;
+    input.maxLength = 60;
+    el.replaceChildren(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const finish = async (save) => {
+      if (done) return;
+      done = true;
+      const name = input.value.trim();
+      el.textContent = info.name;
+      if (!save || !name || name === info.name) return;
+      try { show({ name: await api.renameLab(name) }); } catch (err) { alert(err.message || String(err)); }
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      if (e.key === 'Escape') finish(false);
+    });
+    input.addEventListener('blur', () => finish(true));
+  });
+  // Lab admins: Members… on the lab name (members-ui.js).
+  if (typeof initMembersUI === 'function') await initMembersUI();
+  // More than one lab: the name is a lab switcher (labs-ui.js).
+  if (typeof initLabsUI === 'function') await initLabsUI({ showLab: show });
+}
+
+/** Web only: "Signed in as <email>" in the title bar — the identity the server acts for. */
+function showWebIdentity() {
+  const api = window.terminalAPI;
+  const el = document.getElementById('titlebar-identity');
+  if (!el || !api.isWeb || typeof api.onWebIdentity !== 'function') return;
+  api.onWebIdentity((p) => {
+    const email = p && typeof p.email === 'string' ? p.email : '';
+    if (!email) return;
+    el.textContent = `Signed in as ${email}`;
+    el.title = 'The Cloudflare Access account this page acts for. Reservations and settings follow it.';
+    el.classList.remove('hidden');
+  });
+}
+
 async function init() {
   try {
     applyPlatformUI();
     await showVersionInTitle();
+    if (typeof checkLabAccess === 'function' && !(await checkLabAccess())) return;
     await loadXtermModules();
     setupTerminalListeners();
     initTabScrollButtons();
@@ -5935,6 +6407,9 @@ async function init() {
     applyTheme(state.currentTheme);
     // Restore persisted sidebar collapsed state
     if (savedSettings.sidebarCollapsed) applySidebarCollapsed(true);
+    applySidebarWidth(savedSettings.sidebarWidth);
+    setupSidebarResizer();
+    setupSidebarSelectionKeys();
     await loadProfiles();
     // Only the initial (main) window restores the saved session. Secondary
     // windows (tab tear-off, New Window, prateekterm://…target=window) are
@@ -5947,6 +6422,9 @@ async function init() {
     window.terminalAPI.onAutoConnect((profile) => quickConnect(profile));
     // Reload profile list when MCP adds/removes a profile from outside the renderer
     window.terminalAPI.onProfilesChanged(() => loadProfiles());
+    showWebIdentity();
+    initLabTitle().catch((e) => { try { window.terminalAPI.logRendererError(`lab title: ${e?.stack || e}`); } catch {} });
+    initReservations().catch((e) => { try { window.terminalAPI.logRendererError(`reservations: ${e?.stack || e}`); } catch {} });
     window.terminalAPI.rendererReady();   // flush any buffered open-folder URLs
     setupUpdateBanner();
     setupDependencyBanner();   // probe external CLI deps, highlight any missing

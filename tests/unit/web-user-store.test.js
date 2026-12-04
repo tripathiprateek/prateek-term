@@ -77,8 +77,8 @@ describe('profiles are per person and secrets never go back to the browser', () 
   test('folders are 0700 and files 0600', () => {
     store.saveProfiles(ALICE, [NTC]);
     const dir = path.join(base, 'users', fs.readdirSync(path.join(base, 'users'))[0]);
-    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
-    expect(fs.statSync(path.join(dir, 'connection-profiles.json')).mode & 0o777).toBe(0o600);
+    if (process.platform !== 'win32') expect(fs.statSync(dir).mode & 0o777).toBe(0o700); // Windows has no POSIX modes
+    if (process.platform !== 'win32') expect(fs.statSync(path.join(dir, 'connection-profiles.json')).mode & 0o777).toBe(0o600); // Windows has no POSIX modes
   });
 });
 
@@ -100,5 +100,37 @@ describe('settings and session', () => {
     const dir = path.join(base, 'users', fs.readdirSync(path.join(base, 'users'))[0]);
     fs.writeFileSync(path.join(dir, 'session.json'), '{not json');
     expect(store.loadJSON(ALICE, 'session', null)).toBeNull();
+  });
+});
+
+describe('shared lab profiles (sharedProfiles: true)', () => {
+  let shared;
+  beforeEach(() => { shared = createUserStore(base, { sharedProfiles: true }); });
+
+  test('everyone reads and writes the same profile list; settings stay per person', () => {
+    shared.saveProfiles(ALICE, [NTC]);
+    expect(shared.loadProfiles(BOB).map((p) => p.name)).toEqual(['NTC-502']);
+    expect(shared.getProfile(BOB, 'p1').password).toBe('TARGETPW');
+    expect(JSON.stringify(shared.loadProfiles(BOB))).not.toMatch(/TARGETPW|JUMPPW|BEGIN KEY/);
+    shared.saveJSON(ALICE, 'settings', { theme: 'a' });
+    expect(shared.loadJSON(BOB, 'settings', {})).toEqual({});
+    expect(fs.existsSync(path.join(base, 'shared', 'connection-profiles.json'))).toBe(true);
+  });
+
+  test('a save from a stale list keeps profiles someone else added since it loaded', () => {
+    shared.saveProfiles(ALICE, [NTC]);
+    const bobSaw = shared.loadProfiles(BOB);                          // Bob loads: [p1]
+    shared.saveProfiles(ALICE, [...shared.loadProfiles(ALICE), { id: 'p2', name: 'new-by-alice' }]);
+    // Bob renames p1 from his stale copy; he never saw p2.
+    shared.saveProfiles(BOB, [{ ...bobSaw[0], name: 'renamed' }], { knownIds: bobSaw.map((p) => p.id) });
+    expect(shared.loadProfiles(ALICE).map((p) => p.name)).toEqual(['renamed', 'new-by-alice']);
+    expect(shared.getProfile(ALICE, 'p1').password).toBe('TARGETPW');
+  });
+
+  test('deleting still works for a profile the saver had seen', () => {
+    shared.saveProfiles(ALICE, [NTC, { id: 'p2', name: 'two' }]);
+    const seen = shared.loadProfiles(BOB);
+    shared.saveProfiles(BOB, seen.filter((p) => p.id !== 'p1'), { knownIds: seen.map((p) => p.id) });
+    expect(shared.loadProfiles(ALICE).map((p) => p.id)).toEqual(['p2']);
   });
 });

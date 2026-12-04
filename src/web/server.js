@@ -15,6 +15,10 @@
  *   CF_ACCESS_AUD   the Access application's audience tag        (required)
  *   PORT            default 8790          HOST  default 127.0.0.1
  *   DATA_DIR        default ~/.prateek-term-web (per-person profiles, 0700)
+ *   LABS_PORT       default 8788: where remote lab agents dial in (same HOST)
+ *
+ * main() runs the multi-lab hub (hub.js): this server's own devices are the
+ * lab "local", and remote labs dial in to the labs endpoint.
  */
 
 const crypto = require('crypto');
@@ -95,11 +99,14 @@ function indexHtml() {
   const html = fs.readFileSync(path.join(RENDERER, 'index.html'), 'utf8');
   const marker = '<script src="js/app.js"></script>';
   if (!html.includes(marker)) throw new Error('index.html no longer loads js/app.js the expected way');
-  // A per-start version on the URLs the page names, so copies a browser already
-  // cached (before no-cache was sent) are bypassed after every restart.
+  // A per-start version on every URL the page names (each renderer script, the
+  // shim, the css), so copies a browser already cached (before no-cache was
+  // sent) are bypassed after every restart. All js/ scripts, not a list: a new
+  // one must never be left on an old cached copy.
   const v = Date.now().toString(36);
   return html
-    .replace(marker, `<script src="web-preload.js?v=${v}"></script>\n  <script src="js/app.js?v=${v}"></script>`)
+    .replace(marker, `<script src="web-preload.js"></script>\n  ${marker}`)
+    .replace(/<script src="((?:js\/)?[\w./-]+\.js)"><\/script>/g, (_, src) => `<script src="${src}?v=${v}"></script>`)
     .replace('href="css/style.css"', `href="css/style.css?v=${v}"`);
 }
 
@@ -143,6 +150,40 @@ function createWebServer({ identify, onSocket }) {
   return server;
 }
 
+/**
+ * The MCP endpoint's Access check (mcp.<domain>, its own Access application and
+ * audience tag), when CF_ACCESS_AUD_MCP is set; null turns the endpoint off.
+ * Service tokens are allowed (service-tokens.json links them to people).
+ */
+function mcpIdentify({ team, createKeySource, identify, log }) {
+  const aud = process.env.CF_ACCESS_AUD_MCP;
+  if (!aud) { log('[mcp] CF_ACCESS_AUD_MCP not set: MCP endpoint off'); return null; }
+  const auth = { keySource: createKeySource(team), aud, issuer: `https://${team}`, allowService: true };
+  return (req) => identify(req, auth);
+}
+
+/**
+ * Listen the hub's MCP endpoint (hub-agent.js routes each tool call to a lab),
+ * if it is on. It shares the terminal sessions and per-person stores with the
+ * web client. MCP_PORT defaults to 8787.
+ */
+function startMcp(hub, { host, log }) {
+  if (!hub.mcp) return;
+  const port = Number(process.env.MCP_PORT || 8787);
+  hub.mcp.listen(port, host, () => log(`[mcp] listening on http://${host}:${port}`));
+}
+
+/** The serialport native module, or null (serial off) when it is missing. */
+function loadSerialPort() {
+  try { return require('serialport').SerialPort; } catch (e) { log(`[serial] off: ${e.message}`); return null; }
+}
+
+/**
+ * Config (environment), beyond the header's: ADMIN_EMAILS (hub admins), LAB_NAME
+ * (the hub's own lab), MCP_PORT, CF_ACCESS_AUD_MCP, and LABS_PORT (default 8788):
+ * where lab agents dial in. The labs endpoint binds HOST only (loopback by
+ * default): its rate limit trusts cf-connecting-ip, so only cloudflared may reach it.
+ */
 function main() {
   const team = process.env.CF_ACCESS_TEAM;
   const aud = process.env.CF_ACCESS_AUD;
@@ -150,58 +191,30 @@ function main() {
     log('CF_ACCESS_TEAM and CF_ACCESS_AUD must be set (see the header of src/web/server.js).');
     process.exit(2);
   }
-  const pty = require('node-pty');
-  const { WebSocketServer } = require('ws');
-  const platform = require('../main/platform');
-  const { createSessionManager } = require('../main/session-manager');
   const { createKeySource, identify } = require('./access-auth');
-  const { createUserStore } = require('./user-store');
-  const { createRpc } = require('./rpc');
-
-  const dataDir = process.env.DATA_DIR || path.join(os.homedir(), '.prateek-term-web');
-  const tempKeyDir = path.join(dataDir, 'tmp');
-  fs.mkdirSync(tempKeyDir, { recursive: true, mode: 0o700 });
-
+  const { buildHub } = require('./hub');
   const auth = { keySource: createKeySource(team), aud, issuer: `https://${team}` };
-  const sessions = createSessionManager({ spawn: pty.spawn, log });
-  const rpc = createRpc({
-    sessions, store: createUserStore(dataDir), platform, log,
-    buildCommand: (profile) => buildCommand(profile, tempKeyDir),
-  });
-
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
-  let nextConn = 0;
-  const server = createWebServer({
+  const hub = buildHub({
+    dataDir: process.env.DATA_DIR || path.join(os.homedir(), '.prateek-term-web'),
+    env: process.env,
+    spawn: require('node-pty').spawn,
+    platform: require('../main/platform'),
+    log,
+    SerialPort: loadSerialPort(),
     identify: (req) => identify(req, auth),
-    onSocket: (req, socket, head, email) => wss.handleUpgrade(req, socket, head, (ws) => {
-      const id = `ws-${++nextConn}`;
-      const owner = {
-        id,
-        isDestroyed: () => ws.readyState !== ws.OPEN,
-        send: (ch, payload) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ t: 'event', ch, payload })); },
-      };
-      const conn = { id, email, owner };
-      log(`[web] ${email} connected (${id})`);
-      owner.send('web:identity', { email });
-      ws.on('message', async (raw) => {
-        let msg;
-        try { msg = JSON.parse(raw); } catch { return; }
-        if (!msg || msg.t !== 'call') return;
-        try {
-          const value = await rpc.handle(conn, String(msg.ch), msg.args);
-          if (msg.id != null) ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: true, value: value === undefined ? null : value }));
-        } catch (e) {
-          if (msg.id != null) ws.send(JSON.stringify({ t: 'reply', id: msg.id, ok: false, error: e.message }));
-        }
-      });
-      ws.on('close', () => { rpc.close(conn); log(`[web] ${email} disconnected (${id})`); });
-    }),
+    mcpIdentify: mcpIdentify({ team, createKeySource, identify, log }),
   });
 
-  const port = Number(process.env.PORT || 8790);
   const host = process.env.HOST || '127.0.0.1';
-  server.listen(port, host, () => log(`[web] listening on http://${host}:${port} (team ${team})`));
-  const stop = () => { sessions.killAll(); server.close(() => process.exit(0)); setTimeout(() => process.exit(0), 3000).unref(); };
+  const port = Number(process.env.PORT || 8790);
+  const labsPort = Number(process.env.LABS_PORT || 8788);
+  hub.web.listen(port, host, () => log(`[web] listening on http://${host}:${port} (team ${team})`));
+  hub.labsServer.listen(labsPort, host, () => log(`[labs] lab agents dial in on http://${host}:${labsPort}`));
+  startMcp(hub, { host, log });
+  const stop = () => {
+    hub.close().finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);
 }

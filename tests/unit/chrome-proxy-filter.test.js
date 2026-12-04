@@ -381,9 +381,11 @@ describe('sidebar Chrome-launch icon — app.js source contracts', () => {
   });
 
   test('detects an enabled dynamic SOCKS5 rule from the profile portForwards', () => {
+    // socksForward() (app.js) guards a non-array portForwards: a remote lab's profile is untrusted data.
     expect(appSource).toMatch(
-      /\(profile\.portForwards \|\| \[\]\)\.find\([\s\S]{0,120}type === 'dynamic'[\s\S]{0,40}localPort/
+      /function socksForward\(profile\)[\s\S]{0,120}profile\.portForwards[\s\S]{0,60}\.find\([\s\S]{0,120}type === 'dynamic'[\s\S]{0,40}localPort/
     );
+    expect(appSource).toMatch(/const socksPf = socksForward\(profile\);/);
   });
 
   test('renders the launch button only when a SOCKS5 rule exists (socksPf truthy)', () => {

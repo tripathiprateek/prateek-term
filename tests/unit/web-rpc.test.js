@@ -175,3 +175,70 @@ describe('the rest of the desktop API', () => {
     expect(await rpc.handle(conn('alice@x.com', 'c1'), 'mcp:register', [])).toBeNull();
   });
 });
+
+describe('device reservations', () => {
+  const { createReservations } = require('../../src/web/reservations');
+  let r; let resv;
+  beforeEach(() => {
+    const shared = createUserStore(base, { sharedProfiles: true });
+    shared.saveProfiles('alice@x.com', [PROFILE]);
+    resv = createReservations(path.join(base, 'shared', 'reservations.json'), { admins: ['boss@x.com'] });
+    const sessions = createSessionManager({ spawn: () => { const p = fakePty(); spawned.push({ pty: p }); return p; } });
+    r = createRpc({ sessions, store: shared, reservations: resv, buildCommand: () => ({ command: 'ssh', args: [] }), platform: unix });
+  });
+
+  test('someone else\'s reservation blocks a new connection; the holder and local tabs still open', async () => {
+    const alice = conn('alice@x.com', 'c1'); const bob = conn('bob@x.com', 'c2');
+    expect(await r.handle(alice, 'reservations:reserve', ['p1', 60])).toBe(true);
+    await expect(r.handle(bob, 'terminal:create', [{ profileId: 'p1' }])).rejects.toThrow(/Reserved by alice@x.com/);
+    expect(spawned).toHaveLength(0);
+    await r.handle(alice, 'terminal:create', [{ profileId: 'p1' }]);
+    await r.handle(bob, 'terminal:create', [{}]);
+    expect(spawned).toHaveLength(2);
+  });
+
+  test('list tells the page who it is and whether it is an admin; release follows the store rules', async () => {
+    const alice = conn('alice@x.com', 'c1');
+    await r.handle(alice, 'reservations:reserve', ['p1', 30]);
+    const seen = await r.handle(conn('boss@x.com', 'c3'), 'reservations:list', []);
+    expect(seen).toMatchObject({ me: 'boss@x.com', admin: true, items: { p1: { holder: 'alice@x.com' } } });
+    await expect(r.handle(conn('bob@x.com', 'c2'), 'reservations:release', ['p1'])).rejects.toThrow(/Only alice@x.com/);
+    expect(await r.handle(conn('boss@x.com', 'c3'), 'reservations:release', ['p1'])).toBe(true);
+  });
+
+  test('only saved profiles can be reserved, and the minutes must be whole', async () => {
+    const alice = conn('alice@x.com', 'c1');
+    await expect(r.handle(alice, 'reservations:reserve', ['nope', 30])).rejects.toThrow(/no saved profile/i);
+    await expect(r.handle(alice, 'reservations:reserve', ['p1', '30'])).rejects.toThrow(/minutes/);
+  });
+
+  test('without a reservations store (desktop-style), the channels answer null and nothing is blocked', async () => {
+    expect(await rpc.handle(conn('alice@x.com', 'c1'), 'reservations:list', [])).toBeNull();
+  });
+});
+
+describe('shared lab profiles', () => {
+  test('a save passes the ids this page loaded, and every OTHER open page is told to reload', async () => {
+    const sharedStore = createUserStore(base, { sharedProfiles: true });
+    sharedStore.saveProfiles('alice@x.com', [PROFILE]);
+    const told = [];
+    const sessions = createSessionManager({ spawn: () => fakePty() });
+    const r = createRpc({ sessions, store: sharedStore, buildCommand: () => ({ command: 'ssh', args: [] }), platform: unix,
+      broadcast: (ch, payload, exceptId) => told.push({ ch, exceptId }) });
+    const alice = conn('alice@x.com', 'c1'); const bob = conn('bob@x.com', 'c2');
+    const bobSaw = await r.handle(bob, 'profiles:load', []);
+    await r.handle(alice, 'profiles:load', []);
+    await r.handle(alice, 'profiles:save', [[...(await r.handle(alice, 'profiles:load', [])), { id: 'p9', name: 'added-by-alice' }]]);
+    await r.handle(bob, 'profiles:save', [[{ ...bobSaw[0], name: 'renamed-by-bob' }]]);   // Bob never saw p9
+    expect((await r.handle(alice, 'profiles:load', [])).map((p) => p.name)).toEqual(['renamed-by-bob', 'added-by-alice']);
+    expect(told).toEqual([{ ch: 'profiles:changed', exceptId: 'c1' }, { ch: 'profiles:changed', exceptId: 'c2' }]);
+  });
+});
+
+test('a localShell option overrides the per-person setting', async () => {
+  const sessions = createSessionManager({ spawn: (file, args, opts) => { const p = fakePty(); spawned.push({ file, args, opts, pty: p }); return p; } });
+  const r = createRpc({ sessions, store, buildCommand: () => ({ command: 'ssh', args: [] }), platform: unix, env: { HOME: '/', PATH: '/bin' }, localShell: () => false });
+  // alice's own setting says on (unset); the option wins.
+  await expect(r.handle(conn('alice@x.com', 'c1'), 'terminal:create', [{}])).rejects.toThrow(/Local terminals are turned off/);
+  expect(spawned).toHaveLength(0);
+});

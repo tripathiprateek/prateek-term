@@ -207,7 +207,8 @@ describe('Secondary windows skip session restore', () => {
   });
 
   test('renderer restores the session only in the main (non-secondary) window', () => {
-    const initFn = appSource.match(/async function init\(\)[\s\S]{0,1400}/);
+    // A window into init() long enough to reach restoreSession (grows as init gains setup lines).
+    const initFn = appSource.match(/async function init\(\)[\s\S]{0,2000}/);
     expect(initFn).not.toBeNull();
     expect(initFn[0]).toMatch(/secondary[\s\S]{0,120}restoreSession\(\)/);
     // restoreSession must be guarded, not called unconditionally.

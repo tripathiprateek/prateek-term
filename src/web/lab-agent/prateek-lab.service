@@ -1,0 +1,28 @@
+# Prateek-Term lab agent. install.sh fills in the node and shell paths (the two words between at-signs below),
+# copies this to /etc/systemd/system/, and sets the service shell explicitly: systemd would otherwise export the
+# service user's nologin shell as $SHELL, and a local terminal would die at once.
+# The lab key is NOT here: it is in /etc/prateek-lab/lab.env (root, 0600), read via EnvironmentFile= by the drop-in
+# /etc/systemd/system/prateek-lab.service.d/key.conf (Environment= values are visible to every local user; that file is not).
+# The agent dials OUT to the hub, so this needs network; serial boards need the dialout group
+# (install.sh adds the user to it where the group exists).
+[Unit]
+Description=Prateek-Term lab agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=prateek-lab
+Environment=SHELL=@SHELL@
+Environment=DATA_DIR=/var/lib/prateek-lab
+StateDirectory=prateek-lab
+ExecStart=@NODE@ /opt/prateek-lab/src/web/lab-agent.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/prateek-lab
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

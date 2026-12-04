@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Prateek-Term — End-to-end architecture (multi-lab)</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0d1117; color: #e6edf3; font-family: 'Segoe UI', system-ui, sans-serif; min-height: 100vh; }
+  header { padding: 18px 32px; background: #161b22; border-bottom: 1px solid #30363d; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; font-weight: 600; color: #f0f6fc; }
+  header .badge { font-size: 11px; padding: 2px 8px; border-radius: 12px; background: #21262d; border: 1px solid #30363d; color: #8b949e; }
+  header .desc { width: 100%; font-size: 12px; color: #8b949e; }
+  header a { color: #58a6ff; }
+  .canvas-wrap { padding: 16px 32px 24px; overflow-x: auto; }
+  svg { display: block; }
+  .flow-path { fill: none; stroke-width: 2.2; stroke-dasharray: 8 4; opacity: 0; transition: opacity 0.3s; }
+  .flow-path.visible { opacity: 1; animation: dash 1.2s linear infinite; }
+  @keyframes dash { to { stroke-dashoffset: -24; } }
+  .flow-desktop { stroke: #58a6ff; } .flow-web { stroke: #3fb950; } .flow-mcp { stroke: #d2a8ff; } .flow-join { stroke: #ffa657; }
+  .comp-title { font-size: 13px; font-weight: 600; fill: #f0f6fc; }
+  .comp-sub   { font-size: 11px; fill: #8b949e; }
+  .comp-tag   { font-size: 10px; fill: #58a6ff; font-family: monospace; }
+  .zone-label { font-size: 14px; font-weight: 700; fill: #8b949e; letter-spacing: 1px; }
+  .row-tag    { font-size: 10px; font-weight: 700; fill: #8b949e; letter-spacing: 1px; }
+  .bubble circle { stroke-width: 1; } .bubble text { font-size: 10px; font-weight: 700; }
+  .info-panel { margin: 0 32px 16px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 16px 20px; font-size: 13px; line-height: 1.65; color: #8b949e; }
+  .info-panel.desktop { border-color: #58a6ff66; } .info-panel.web { border-color: #3fb95066; }
+  .info-panel.mcp { border-color: #d2a8ff66; } .info-panel.join { border-color: #ffa65766; }
+  .info-panel strong { color: #f0f6fc; } .info-panel code { background: #21262d; padding: 1px 5px; border-radius: 3px; font-size: 12px; color: #e6edf3; }
+  .step { display: inline-block; width: 20px; height: 20px; border-radius: 50%; text-align: center; line-height: 20px; font-size: 11px; font-weight: 700; margin-right: 4px; }
+  .s-desktop { background: #1f3a5f; color: #58a6ff; } .s-web { background: #1a3a22; color: #3fb950; }
+  .s-mcp { background: #2d1a4a; color: #d2a8ff; } .s-join { background: #3a2a14; color: #ffa657; }
+  .tab-bar { display: flex; gap: 8px; padding: 16px 32px 0; flex-wrap: wrap; }
+  .tab { padding: 8px 16px; border-radius: 6px 6px 0 0; font-size: 13px; cursor: pointer; border: 1px solid transparent; border-bottom: none; color: #8b949e; background: transparent; }
+  .tab:hover { color: #e6edf3; background: #21262d; }
+  .tab.active { color: #f0f6fc; background: #161b22; border-color: #30363d; }
+  .tab .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  table.matrix { border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+  table.matrix th, table.matrix td { border: 1px solid #30363d; padding: 4px 10px; text-align: left; color: #c9d1d9; }
+  table.matrix th { background: #21262d; color: #f0f6fc; }
+  #stores-panel { display: none; padding: 0 32px 32px; }
+  .stores-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 16px; margin-top: 4px; }
+  .store-card { background: #161b22; border: 1px solid #30363d; border-left-width: 3px; border-radius: 8px; overflow: hidden; }
+  .store-card-header { padding: 12px 16px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid #30363d; }
+  .store-icon { width: 32px; height: 32px; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 15px; flex-shrink: 0; background: #21262d; }
+  .store-card-header h3 { font-size: 13px; font-weight: 600; color: #f0f6fc; }
+  .store-path { font-size: 11px; color: #8b949e; font-family: monospace; margin-top: 2px; }
+  .store-body { padding: 12px 16px; }
+  .store-row { display: flex; gap: 8px; margin-bottom: 10px; font-size: 12px; line-height: 1.5; }
+  .store-label { width: 52px; flex-shrink: 0; font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 4px; text-align: center; height: fit-content; }
+  .lbl-what { background: #21262d; color: #8b949e; } .lbl-fmt { background: #2d2420; color: #ffa657; }
+  .lbl-write { background: #1a3a22; color: #3fb950; } .lbl-read { background: #1f3a5f; color: #58a6ff; } .lbl-when { background: #2d1a1a; color: #f78166; }
+  .store-row-text { color: #c9d1d9; } .store-row-text code { background: #21262d; padding: 1px 5px; border-radius: 3px; font-family: monospace; font-size: 11px; }
+  .stores-section-title { font-size: 11px; font-weight: 700; letter-spacing: 1px; color: #8b949e; margin: 20px 0 10px; text-transform: uppercase; }
+  .change-flow { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 14px 18px; margin-bottom: 12px; }
+  .change-flow h3 { font-size: 13px; font-weight: 600; color: #f0f6fc; margin-bottom: 10px; }
+  .flow-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+  .fs { background: #21262d; border: 1px solid #30363d; border-radius: 6px; padding: 4px 10px; color: #c9d1d9; }
+  .fs code { font-family: monospace; font-size: 11px; color: #ffa657; }
+  .fs-arrow { color: #484f58; }
+  .fs.write { border-color: #3fb95066; color: #3fb950; } .fs.read { border-color: #58a6ff66; color: #58a6ff; }
+  .fs.gen { border-color: #d2a8ff66; color: #d2a8ff; } .fs.svc { border-color: #ffa65766; color: #ffa657; }
+</style>
+</head>
+<body>
+
+<header>
+  <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke="#58a6ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <h1>Prateek-Term — End-to-end architecture</h1>
+  <span class="badge">v1.5.0 (multi-lab Phase 2)</span>
+  <span class="badge">Electron 45</span>
+  <span class="badge">macOS · Windows · Linux · Browser</span>
+  <span class="badge">Hub on Raspberry Pi · labs dial out</span>
+  <div class="desc">How the desktop apps, the browser client, the Pi hub, remote labs and the two MCP paths fit together.
+    Desktop internals (PTY, SSH, SCP, sessions) are in <a href="architecture.html">architecture.html</a>; MCP tools in <a href="mcp.md">mcp.md</a>.</div>
+</header>
+
+<div class="tab-bar">
+  <button class="tab" data-flow="desktop"><span class="dot" style="background:#58a6ff"></span>Desktop session</button>
+  <button class="tab" data-flow="web"><span class="dot" style="background:#3fb950"></span>Browser → lab</button>
+  <button class="tab" data-flow="mcp"><span class="dot" style="background:#d2a8ff"></span>AI over MCP</button>
+  <button class="tab" data-flow="join"><span class="dot" style="background:#ffa657"></span>Add a lab</button>
+  <button class="tab" data-flow="stores"><span class="dot" style="background:#f78166"></span>Data stores</button>
+  <button class="tab active" data-flow=""><span class="dot" style="background:#8b949e"></span>Overview</button>
+</div>
+
+<div class="info-panel" id="info-panel"></div>
+
+<div id="stores-panel">
+  <div class="stores-section-title">How data changes — end to end</div>
+  <div class="change-flow">
+    <h3>🧪 A lab joins the hub</h3>
+    <div class="flow-steps">
+      <div class="fs">Hub admin: Settings › Labs › Create</div><div class="fs-arrow">→</div>
+      <div class="fs write">WRITE <code>shared/labs.json</code> (sha256 of key only)</div><div class="fs-arrow">→</div>
+      <div class="fs gen">key shown once, in the install command</div><div class="fs-arrow">→</div>
+      <div class="fs read">lab: <code>curl … /install.sh | sudo bash</code> (hub writes the key into the script)</div><div class="fs-arrow">→</div>
+      <div class="fs write">WRITE <code>/etc/prateek-lab/lab.env</code> (root 0600)</div><div class="fs-arrow">→</div>
+      <div class="fs svc">agent dials <code>wss://labs…/agent</code> → online</div>
+    </div>
+  </div>
+  <div class="change-flow">
+    <h3>🔑 Key rotation / lab removal</h3>
+    <div class="flow-steps">
+      <div class="fs">Settings › Labs › Rotate key</div><div class="fs-arrow">→</div>
+      <div class="fs write">WRITE new hash in <code>labs.json</code></div><div class="fs-arrow">→</div>
+      <div class="fs svc">hub drops the socket (4003), ends that lab's terminals on every page</div><div class="fs-arrow">→</div>
+      <div class="fs read">old key refused (401) — reinstall with the new command</div>
+    </div>
+  </div>
+  <div class="change-flow">
+    <h3>👥 Someone leaves a lab</h3>
+    <div class="flow-steps">
+      <div class="fs">Lab admin removes a member</div><div class="fs-arrow">→</div>
+      <div class="fs write">WRITE <code>labs/&lt;id&gt;/members.json</code></div><div class="fs-arrow">→</div>
+      <div class="fs svc">hub ends their page ids · tells the lab (<code>drop</code>)</div><div class="fs-arrow">→</div>
+      <div class="fs write">lab ends their terminals + MCP sessions, releases reservations</div>
+    </div>
+  </div>
+
+  <div class="stores-section-title">All data stores</div>
+  <div class="stores-grid">
+    <div class="store-card" style="border-left-color:#58a6ff">
+      <div class="store-card-header"><div class="store-icon">💻</div><div><h3>Desktop profiles &amp; settings</h3><div class="store-path">&lt;userData&gt;/connection-profiles.json · settings.json · session.json</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">Saved hosts (incl. saved SSH passwords), tags, the AI-access flag; app settings (MCP on/port); open tabs for restore.</span></div>
+        <div class="store-row"><span class="store-label lbl-fmt">FORMAT</span><span class="store-row-text">JSON. Profiles file 0600 (older files are tightened on the next save). <code>&lt;userData&gt;</code> = ~/Library/Application Support/prateek-term · %APPDATA%\prateek-term · ~/.config/prateek-term.</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text">Main process on save / import / MCP <code>add_profile</code>.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">Main at start; saved passwords are typed by main and never handed to the renderer.</span></div>
+        <div class="store-row"><span class="store-label lbl-when">WHEN</span><span class="store-row-text">Every profile change; session.json on every tab change.</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#d2a8ff">
+      <div class="store-card-header"><div class="store-icon">🎟️</div><div><h3>Local MCP bridge token</h3><div class="store-path">&lt;userData&gt;/mcp-token</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">Bearer token for <code>http-bridge</code> on 127.0.0.1:29419.</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text">Desktop main when the bridge starts.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text"><code>src/mcp/server.js</code>, the stdio MCP server Claude starts on the same computer.</span></div>
+        <div class="store-row"><span class="store-label lbl-when">WHEN</span><span class="store-row-text">Each app start with MCP enabled.</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#ffa657">
+      <div class="store-card-header"><div class="store-icon">🗂️</div><div><h3>Lab registry</h3><div class="store-path">hub DATA_DIR/shared/labs.json</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text"><code>{&lt;labId&gt;: {name, owner, keyHash, createdBy, createdAt, lastSeen}}</code>. labId = 8 chars [a-z2-7]; the hub's own lab is <code>local</code>.</span></div>
+        <div class="store-row"><span class="store-label lbl-fmt">FORMAT</span><span class="store-row-text">JSON, 0600, tmp + rename. Only sha256(key), compared with timingSafeEqual. An unreadable file refuses writes (never wiped).</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text">hub-rpc <code>labs:create / rotate-key / remove / rename</code> (hub admins); <code>touch</code> on hello/close.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">labs endpoint (key check), hub-rpc and hub-agent (which labs a person is in).</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#3fb950">
+      <div class="store-card-header"><div class="store-icon">👥</div><div><h3>Members, reservations, lab name</h3><div class="store-path">DATA_DIR/shared/{members,reservations,lab}.json · shared/labs/&lt;id&gt;/members.json</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">Who is in each lab (admin / member; ADMIN_EMAILS are admins everywhere); who holds which device until when.</span></div>
+        <div class="store-row"><span class="store-label lbl-fmt">FORMAT</span><span class="store-row-text">JSON 0600, atomic. A remote lab keeps its own <code>reservations.json</code> under the lab's DATA_DIR.</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text">Settings › Members; reserve / release from the UI or MCP.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">Every routed call (membership); connect (reservation check).</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#3fb950">
+      <div class="store-card-header"><div class="store-icon">🧾</div><div><h3>Hub profiles</h3><div class="store-path">DATA_DIR/shared/connection-profiles.json (+ users/&lt;hash&gt;/ per person)</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">The local lab's device profiles (passwords stay in the lab that owns the device); per-person settings.</span></div>
+        <div class="store-row"><span class="store-label lbl-fmt">FORMAT</span><span class="store-row-text">JSON 0600 in 0700 folders.</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text">Browser Settings / profile editor through hub-rpc → local rpc.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">rpc and agent when a terminal or MCP session opens.</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#d2a8ff">
+      <div class="store-card-header"><div class="store-icon">🤖</div><div><h3>MCP service tokens</h3><div class="store-path">DATA_DIR/service-tokens.json</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">Cloudflare Access service-token Client ID → the person it acts for (headless AI runners).</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text">By hand on the Pi.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">mcp-http on every request (a corrupt file reads as none; only the error name is logged).</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#ffa657">
+      <div class="store-card-header"><div class="store-icon">📦</div><div><h3>Agent package</h3><div class="store-path">DATA_DIR/lab-agent/agent.tgz · install.sh</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">The lab agent's code closure and installer, served only to a valid lab key.</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text"><code>src/web/lab-agent/package.sh "$DATA_DIR/lab-agent"</code> at deploy.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">labs endpoint <code>GET /agent.tgz</code>, <code>GET /install.sh</code> (no-store; the key is filled into the script).</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#ffa657">
+      <div class="store-card-header"><div class="store-icon">🔐</div><div><h3>Lab key on a lab machine</h3><div class="store-path">/etc/prateek-lab/lab.env (+ drop-in key.conf → EnvironmentFile)</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text"><code>LAB_KEY</code>, optional <code>LAB_LOCAL_SHELL=on</code>; HUB_URL in hub.conf for a non-default hub.</span></div>
+        <div class="store-row"><span class="store-label lbl-fmt">FORMAT</span><span class="store-row-text">root 0600 in a root 0700 folder. Not <code>Environment=</code> (systemctl show would print it to any user), and never in sudo's log.</span></div>
+        <div class="store-row"><span class="store-label lbl-write">WRITE</span><span class="store-row-text">install.sh (fresh install, reinstall; <code>--upgrade</code> keeps it).</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">systemd (PID 1) at service start; the agent removes it from its environment before starting anything.</span></div>
+      </div>
+    </div>
+    <div class="store-card" style="border-left-color:#8b949e">
+      <div class="store-card-header"><div class="store-icon">🏷️</div><div><h3>Releases &amp; CI</h3><div class="store-path">GitHub Actions · Releases</div></div></div>
+      <div class="store-body">
+        <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">Lint + tests on macos-15, windows-latest, ubuntu-latest; builds for macOS, Windows x64/arm64, Linux x64/arm64.</span></div>
+        <div class="store-row"><span class="store-label lbl-read">READ</span><span class="store-row-text">Desktop update check every 6 h (GitHub releases API).</span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="canvas-wrap" id="svg-wrap">
+<svg id="diagram" width="1320" height="880" viewBox="0 0 1320 880">
+<defs>
+  <marker id="arr-desktop" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#58a6ff"/></marker>
+  <marker id="arr-web" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#3fb950"/></marker>
+  <marker id="arr-mcp" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#d2a8ff"/></marker>
+  <marker id="arr-join" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#ffa657"/></marker>
+  <linearGradient id="grad-local" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1f2937"/><stop offset="100%" stop-color="#161b22"/></linearGradient>
+  <linearGradient id="grad-ext" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1a1f2e"/><stop offset="100%" stop-color="#13171f"/></linearGradient>
+</defs>
+
+<!-- ═══ ZONE A: CLIENTS ═══ -->
+<rect x="20" y="20" width="360" height="840" rx="12" fill="url(#grad-local)" stroke="#30363d" stroke-width="1.5"/>
+<text x="36" y="48" class="zone-label">CLIENTS</text>
+<text x="36" y="64" class="comp-sub">where people and AI agents start</text>
+
+<rect x="40" y="78" width="320" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="56" y="99" class="row-tag">DESKTOP APP · macOS · WINDOWS · LINUX</text>
+<rect x="40" y="122" width="320" height="76" rx="6" fill="#1c2128" stroke="#58a6ff55"/>
+<text x="200" y="144" class="comp-title" text-anchor="middle">Renderer UI</text>
+<text x="200" y="160" class="comp-sub" text-anchor="middle">app.js · tabs · sidebar · labs-ui · members-ui</text>
+<text x="200" y="175" class="comp-sub" text-anchor="middle">xterm.js · CSP · escaped HTML sinks</text>
+<text x="200" y="190" class="comp-tag" text-anchor="middle">src/renderer · preload.js (IPC only)</text>
+<rect x="40" y="210" width="155" height="88" rx="6" fill="#1c2128" stroke="#58a6ff55"/>
+<text x="117" y="232" class="comp-title" text-anchor="middle">Main process</text>
+<text x="117" y="248" class="comp-sub" text-anchor="middle">session-manager</text>
+<text x="117" y="262" class="comp-sub" text-anchor="middle">node-pty · ssh · scp</text>
+<text x="117" y="276" class="comp-sub" text-anchor="middle">serialport · passwords</text>
+<text x="117" y="290" class="comp-tag" text-anchor="middle">src/main</text>
+<rect x="205" y="210" width="155" height="88" rx="6" fill="#1c2128" stroke="#d2a8ff55"/>
+<text x="282" y="232" class="comp-title" text-anchor="middle">MCP bridge</text>
+<text x="282" y="248" class="comp-sub" text-anchor="middle">http-bridge.js</text>
+<text x="282" y="262" class="comp-sub" text-anchor="middle">Bearer mcp-token</text>
+<text x="282" y="276" class="comp-sub" text-anchor="middle">AI-enabled profiles only</text>
+<text x="282" y="290" class="comp-tag" text-anchor="middle">127.0.0.1:29419</text>
+<rect x="40" y="310" width="320" height="64" rx="6" fill="#1c2128" stroke="#d2a8ff55"/>
+<text x="200" y="332" class="comp-title" text-anchor="middle">Local MCP server (stdio)</text>
+<text x="200" y="348" class="comp-sub" text-anchor="middle">Claude Desktop / Code on the same computer starts it</text>
+<text x="200" y="364" class="comp-tag" text-anchor="middle">src/mcp/server.js · 14 tools incl. roll_call</text>
+
+<rect x="40" y="392" width="320" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="56" y="413" class="row-tag">BROWSER · ANY OS</text>
+<rect x="40" y="436" width="320" height="78" rx="6" fill="#1c2128" stroke="#3fb95055"/>
+<text x="200" y="458" class="comp-title" text-anchor="middle">Web client</text>
+<text x="200" y="474" class="comp-sub" text-anchor="middle">the same renderer, served by the hub</text>
+<text x="200" y="489" class="comp-sub" text-anchor="middle">web-preload.js: IPC calls → one WebSocket</text>
+<text x="200" y="504" class="comp-tag" text-anchor="middle">https://term.prateek.uk · wss /ws</text>
+
+<rect x="40" y="532" width="320" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="56" y="553" class="row-tag">REMOTE AI</text>
+<rect x="40" y="576" width="320" height="84" rx="6" fill="#1c2128" stroke="#d2a8ff55"/>
+<text x="200" y="598" class="comp-title" text-anchor="middle">Remote MCP client</text>
+<text x="200" y="614" class="comp-sub" text-anchor="middle">prateek-term-mcp.js: stdio ⇄ HTTPS</text>
+<text x="200" y="629" class="comp-sub" text-anchor="middle">a person: cloudflared access token</text>
+<text x="200" y="644" class="comp-sub" text-anchor="middle">headless: CF service token (Client ID/Secret)</text>
+<rect x="40" y="672" width="320" height="64" rx="6" fill="#1c2128" stroke="#d2a8ff33"/>
+<text x="200" y="696" class="comp-title" text-anchor="middle">AI agent</text>
+<text x="200" y="712" class="comp-sub" text-anchor="middle">Claude Code · Claude Desktop · any MCP client</text>
+<rect x="40" y="750" width="320" height="94" rx="6" fill="#1c2128" stroke="#8b949e44"/>
+<text x="200" y="772" class="comp-title" text-anchor="middle">Platforms</text>
+<text x="200" y="789" class="comp-sub" text-anchor="middle">Desktop: macOS (arm64/x64) · Windows (x64/arm64)</text>
+<text x="200" y="804" class="comp-sub" text-anchor="middle">· Linux (x64/arm64)</text>
+<text x="200" y="819" class="comp-sub" text-anchor="middle">Hub: Linux (Pi, arm64) · Lab agent: Linux + systemd</text>
+<text x="200" y="834" class="comp-sub" text-anchor="middle">Browser: any modern browser</text>
+
+<!-- ═══ ZONE B: EDGE + HUB ═══ -->
+<rect x="400" y="20" width="480" height="840" rx="12" fill="url(#grad-local)" stroke="#30363d" stroke-width="1.5"/>
+<text x="416" y="48" class="zone-label">CLOUDFLARE EDGE + HUB</text>
+<text x="416" y="64" class="comp-sub">Raspberry Pi · prateek-term-web.service · listeners on 127.0.0.1 only</text>
+
+<rect x="420" y="78" width="445" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="436" y="99" class="row-tag">CLOUDFLARE TUNNEL + ACCESS</text>
+<rect x="420" y="122" width="145" height="76" rx="6" fill="#1c2128" stroke="#3fb95055"/>
+<text x="492" y="144" class="comp-title" text-anchor="middle">term.prateek.uk</text>
+<text x="492" y="160" class="comp-sub" text-anchor="middle">Access: a person</text>
+<text x="492" y="175" class="comp-sub" text-anchor="middle">signed JWT → email</text>
+<text x="492" y="190" class="comp-tag" text-anchor="middle">→ :8790</text>
+<rect x="575" y="122" width="145" height="76" rx="6" fill="#1c2128" stroke="#d2a8ff55"/>
+<text x="647" y="144" class="comp-title" text-anchor="middle">mcp.prateek.uk</text>
+<text x="647" y="160" class="comp-sub" text-anchor="middle">Access: a person or</text>
+<text x="647" y="175" class="comp-sub" text-anchor="middle">a service token</text>
+<text x="647" y="190" class="comp-tag" text-anchor="middle">→ :8787</text>
+<rect x="730" y="122" width="135" height="76" rx="6" fill="#1c2128" stroke="#ffa65755"/>
+<text x="797" y="144" class="comp-title" text-anchor="middle">labs.prateek.uk</text>
+<text x="797" y="160" class="comp-sub" text-anchor="middle">Access bypass</text>
+<text x="797" y="175" class="comp-sub" text-anchor="middle">per-lab key only</text>
+<text x="797" y="190" class="comp-tag" text-anchor="middle">→ :8788</text>
+
+<rect x="420" y="214" width="445" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="436" y="235" class="row-tag">HUB LISTENERS · src/web/server.js → buildHub()</text>
+<rect x="420" y="258" width="145" height="78" rx="6" fill="#1c2128" stroke="#3fb95055"/>
+<text x="492" y="280" class="comp-title" text-anchor="middle">Web server</text>
+<text x="492" y="296" class="comp-sub" text-anchor="middle">static renderer · CSP</text>
+<text x="492" y="311" class="comp-sub" text-anchor="middle">/ws: same Origin + JWT</text>
+<text x="492" y="326" class="comp-tag" text-anchor="middle">:8790</text>
+<rect x="575" y="258" width="145" height="78" rx="6" fill="#1c2128" stroke="#d2a8ff55"/>
+<text x="647" y="280" class="comp-title" text-anchor="middle">MCP over HTTP</text>
+<text x="647" y="296" class="comp-sub" text-anchor="middle">mcp-http.js</text>
+<text x="647" y="311" class="comp-sub" text-anchor="middle">JWT / service token</text>
+<text x="647" y="326" class="comp-tag" text-anchor="middle">:8787</text>
+<rect x="730" y="258" width="135" height="78" rx="6" fill="#1c2128" stroke="#ffa65755"/>
+<text x="797" y="280" class="comp-title" text-anchor="middle">Labs endpoint</text>
+<text x="797" y="296" class="comp-sub" text-anchor="middle">/agent (wss) · /agent.tgz</text>
+<text x="797" y="311" class="comp-sub" text-anchor="middle">/install.sh · 429 limit</text>
+<text x="797" y="326" class="comp-tag" text-anchor="middle">:8788</text>
+
+<rect x="420" y="354" width="220" height="86" rx="6" fill="#1c2128" stroke="#3fb95055"/>
+<text x="530" y="376" class="comp-title" text-anchor="middle">hub-rpc (page router)</text>
+<text x="530" y="392" class="comp-sub" text-anchor="middle">lab switcher · membership on every call</text>
+<text x="530" y="407" class="comp-sub" text-anchor="middle">id-map per page per lab</text>
+<text x="530" y="422" class="comp-sub" text-anchor="middle">event allowlist · labs:* for admins</text>
+<text x="530" y="434" class="comp-tag" text-anchor="middle">hub-rpc.js · member-handlers.js</text>
+<rect x="650" y="354" width="215" height="86" rx="6" fill="#1c2128" stroke="#d2a8ff55"/>
+<text x="757" y="376" class="comp-title" text-anchor="middle">hub-agent (MCP router)</text>
+<text x="757" y="392" class="comp-sub" text-anchor="middle">tool allowlist · ids &lt;labId&gt;:&lt;n&gt;</text>
+<text x="757" y="407" class="comp-sub" text-anchor="middle">fan-out to labs, 5 s each</text>
+<text x="757" y="422" class="comp-sub" text-anchor="middle">roll_call · list_profiles per lab</text>
+<text x="757" y="434" class="comp-tag" text-anchor="middle">hub-agent.js</text>
+
+<rect x="420" y="456" width="445" height="64" rx="6" fill="#1c2128" stroke="#8b949e66"/>
+<text x="642" y="478" class="comp-title" text-anchor="middle">LabLinks — Map(labId → link)</text>
+<text x="642" y="494" class="comp-sub" text-anchor="middle">local: in-process · remote: JSON frames ≤ 1 MiB over the lab's own socket</text>
+<text x="642" y="510" class="comp-tag" text-anchor="middle">call 30 s · ping 20 s, 2 missed = offline · lab-link.js</text>
+
+<rect x="420" y="538" width="220" height="98" rx="6" fill="#1c2128" stroke="#3fb95055"/>
+<text x="530" y="560" class="comp-title" text-anchor="middle">Local lab "local"</text>
+<text x="530" y="576" class="comp-sub" text-anchor="middle">the Pi's own devices</text>
+<text x="530" y="591" class="comp-sub" text-anchor="middle">rpc + agent + session-manager</text>
+<text x="530" y="606" class="comp-sub" text-anchor="middle">serial · members · reservations</text>
+<text x="530" y="628" class="comp-tag" text-anchor="middle">rpc.js · agent.js · serial.js</text>
+<rect x="650" y="538" width="215" height="98" rx="6" fill="#1c2128" stroke="#f7816655"/>
+<text x="757" y="560" class="comp-title" text-anchor="middle">Hub stores</text>
+<text x="757" y="576" class="comp-sub" text-anchor="middle">labs.json (key hashes)</text>
+<text x="757" y="591" class="comp-sub" text-anchor="middle">members · reservations · profiles</text>
+<text x="757" y="606" class="comp-sub" text-anchor="middle">service-tokens · agent package</text>
+<text x="757" y="628" class="comp-tag" text-anchor="middle">DATA_DIR (0600 files)</text>
+
+<rect x="420" y="652" width="445" height="64" rx="6" fill="#1c2128" stroke="#8b949e44"/>
+<text x="642" y="674" class="comp-title" text-anchor="middle">Hub's own devices</text>
+<text x="642" y="690" class="comp-sub" text-anchor="middle">SSH targets on the Pi's LAN · USB serial boards · Pi shell</text>
+<text x="642" y="706" class="comp-tag" text-anchor="middle">reached directly by the "local" lab</text>
+
+<rect x="420" y="732" width="445" height="112" rx="6" fill="#1c2128" stroke="#8b949e33"/>
+<text x="642" y="754" class="comp-title" text-anchor="middle">Rules that hold everywhere</text>
+<text x="642" y="772" class="comp-sub" text-anchor="middle">Device passwords stay in the lab that owns the device — never at the hub</text>
+<text x="642" y="788" class="comp-sub" text-anchor="middle">Labs dial out; the hub never opens a connection to a lab</text>
+<text x="642" y="804" class="comp-sub" text-anchor="middle">Invite-only: a person sees a lab only as a member (hub admins: all)</text>
+<text x="642" y="820" class="comp-sub" text-anchor="middle">No key, key hash or password in any log, event or reply</text>
+<text x="642" y="836" class="comp-sub" text-anchor="middle">AI reaches only profiles with AI access turned on</text>
+
+<!-- ═══ ZONE C: LABS + DEVICES ═══ -->
+<rect x="900" y="20" width="400" height="840" rx="12" fill="url(#grad-ext)" stroke="#30363d" stroke-width="1.5" stroke-dasharray="6 3"/>
+<text x="916" y="48" class="zone-label">REMOTE LABS &amp; DEVICES</text>
+<text x="916" y="64" class="comp-sub">any Linux box with systemd, anywhere — outbound only</text>
+
+<rect x="920" y="78" width="360" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="936" y="99" class="row-tag">LAB AGENT · prateek-lab.service</text>
+<rect x="920" y="122" width="360" height="112" rx="6" fill="#1c2128" stroke="#ffa65755"/>
+<text x="1100" y="144" class="comp-title" text-anchor="middle">Lab agent (e.g. "Prateek's Mac Lab")</text>
+<text x="1100" y="160" class="comp-sub" text-anchor="middle">lab-agent.js: rpc + agent + session-manager + serial</text>
+<text x="1100" y="175" class="comp-sub" text-anchor="middle">dials wss://labs…/agent · Bearer lab key · hello → welcome</text>
+<text x="1100" y="190" class="comp-sub" text-anchor="middle">runs as prateek-lab (dialout) · code root-owned in /opt</text>
+<text x="1100" y="205" class="comp-sub" text-anchor="middle">key in /etc/prateek-lab/lab.env (root 0600)</text>
+<text x="1100" y="224" class="comp-tag" text-anchor="middle">reconnect 1 s → 60 s ±20% · watchdog 50 s</text>
+<rect x="920" y="246" width="360" height="56" rx="6" fill="#1c2128" stroke="#ffa65733"/>
+<text x="1100" y="268" class="comp-title" text-anchor="middle">More labs …</text>
+<text x="1100" y="286" class="comp-sub" text-anchor="middle">each: own key, own members, own reservations, own profiles</text>
+
+<rect x="920" y="318" width="360" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="936" y="339" class="row-tag">DEVICES</text>
+<rect x="920" y="362" width="175" height="88" rx="6" fill="#1c2128" stroke="#8b949e55"/>
+<text x="1007" y="384" class="comp-title" text-anchor="middle">SSH devices</text>
+<text x="1007" y="400" class="comp-sub" text-anchor="middle">routers · servers · VMs</text>
+<text x="1007" y="415" class="comp-sub" text-anchor="middle">jump hosts · scp</text>
+<text x="1007" y="440" class="comp-tag" text-anchor="middle">saved profiles</text>
+<rect x="1105" y="362" width="175" height="88" rx="6" fill="#1c2128" stroke="#8b949e55"/>
+<text x="1192" y="384" class="comp-title" text-anchor="middle">Serial boards</text>
+<text x="1192" y="400" class="comp-sub" text-anchor="middle">/dev/ttyUSB* · by-id</text>
+<text x="1192" y="415" class="comp-sub" text-anchor="middle">reservable</text>
+<text x="1192" y="440" class="comp-tag" text-anchor="middle">serialport</text>
+<rect x="920" y="462" width="175" height="76" rx="6" fill="#1c2128" stroke="#8b949e44"/>
+<text x="1007" y="484" class="comp-title" text-anchor="middle">Lab local shell</text>
+<text x="1007" y="500" class="comp-sub" text-anchor="middle">only if LAB_LOCAL_SHELL=on</text>
+<text x="1007" y="515" class="comp-sub" text-anchor="middle">and the person's setting allows</text>
+<rect x="1105" y="462" width="175" height="76" rx="6" fill="#1c2128" stroke="#58a6ff44"/>
+<text x="1192" y="484" class="comp-title" text-anchor="middle">Desktop's devices</text>
+<text x="1192" y="500" class="comp-sub" text-anchor="middle">reached directly by the</text>
+<text x="1192" y="515" class="comp-sub" text-anchor="middle">desktop app (no hub)</text>
+
+<rect x="920" y="556" width="360" height="34" rx="6" fill="#21262d" stroke="#30363d"/>
+<text x="936" y="577" class="row-tag">EXTERNAL SERVICES</text>
+<rect x="920" y="600" width="360" height="64" rx="6" fill="#1c2128" stroke="#8b949e44"/>
+<text x="1100" y="622" class="comp-title" text-anchor="middle">Cloudflare Access team</text>
+<text x="1100" y="638" class="comp-sub" text-anchor="middle">identity provider · signing keys (cached 1 h;</text>
+<text x="1100" y="653" class="comp-sub" text-anchor="middle">an unknown key id → at most one refetch per 30 s)</text>
+<rect x="920" y="676" width="360" height="64" rx="6" fill="#1c2128" stroke="#8b949e44"/>
+<text x="1100" y="698" class="comp-title" text-anchor="middle">GitHub Actions + Releases</text>
+<text x="1100" y="714" class="comp-sub" text-anchor="middle">CI: macos-15 · windows-latest · ubuntu-latest</text>
+<text x="1100" y="729" class="comp-sub" text-anchor="middle">desktop update check every 6 h</text>
+<rect x="920" y="752" width="360" height="92" rx="6" fill="#1c2128" stroke="#8b949e33"/>
+<text x="1100" y="774" class="comp-title" text-anchor="middle">Coming next (not built)</text>
+<text x="1100" y="790" class="comp-sub" text-anchor="middle">outside MCP servers as labs · desktop app as a lab client</text>
+<text x="1100" y="806" class="comp-sub" text-anchor="middle">watch / stop AI sessions · browser drag-and-drop upload</text>
+<text x="1100" y="822" class="comp-sub" text-anchor="middle">(see docs/superpowers/specs)</text>
+
+<!-- ═══ FLOW PATHS (numbered in document order by the script) ═══ -->
+<!-- Desktop session (blue) -->
+<path class="flow-path flow-desktop" data-flow="desktop" d="M 117,198 L 117,210" marker-end="url(#arr-desktop)"/>
+<path class="flow-path flow-desktop" data-flow="desktop" d="M 70,298 L 70,302 L 30,302 L 30,870 L 1192,870 L 1192,538" marker-end="url(#arr-desktop)"/>
+<path class="flow-path flow-desktop" data-flow="desktop" d="M 160,298 L 160,305 L 386,305 L 386,866 L 1007,866 L 1007,538" marker-end="url(#arr-desktop)" style="stroke-dasharray:3 4"/>
+
+<!-- Browser → lab (green) -->
+<path class="flow-path flow-web" data-flow="web" d="M 360,470 L 392,470 L 392,160 L 420,160" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 492,198 L 492,258" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 492,336 L 492,354" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 530,440 L 530,456" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 470,520 L 470,538" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 780,456 L 780,336" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 780,258 L 780,198" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 865,150 L 920,150" marker-end="url(#arr-web)"/>
+<path class="flow-path flow-web" data-flow="web" d="M 1007,234 L 1007,246 L 990,246 L 990,362" marker-end="url(#arr-web)"/>
+
+<!-- AI over MCP (purple) -->
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 300,672 L 300,660" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 360,610 L 398,610 L 398,206 L 612,206 L 612,198" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 660,198 L 660,258" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 700,336 L 700,354" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 757,440 L 757,456" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 840,456 L 840,336" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 840,258 L 840,198" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 865,175 L 920,175" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 1060,234 L 1060,252 L 1040,252 L 1040,362" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 70,672 L 70,666 L 24,666 L 24,342 L 40,342" marker-end="url(#arr-mcp)" style="stroke-dasharray:3 4"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 282,310 L 282,298" marker-end="url(#arr-mcp)"/>
+<path class="flow-path flow-mcp" data-flow="mcp" d="M 205,254 L 195,254" marker-end="url(#arr-mcp)"/>
+
+<!-- Add a lab (amber) -->
+<path class="flow-path flow-join" data-flow="join" d="M 340,436 L 340,420 L 395,420 L 395,396 L 420,396" marker-end="url(#arr-join)"/>
+<path class="flow-path flow-join" data-flow="join" d="M 640,420 L 646,420 L 646,590 L 650,590" marker-end="url(#arr-join)"/>
+<path class="flow-path flow-join" data-flow="join" d="M 920,214 L 878,214 L 878,186 L 865,186" marker-end="url(#arr-join)"/>
+<path class="flow-path flow-join" data-flow="join" d="M 760,198 L 760,258" marker-end="url(#arr-join)"/>
+<path class="flow-path flow-join" data-flow="join" d="M 855,336 L 855,346 L 885,346 L 885,600 L 865,600" marker-end="url(#arr-join)"/>
+<path class="flow-path flow-join" data-flow="join" d="M 920,132 L 865,132" marker-end="url(#arr-join)"/>
+<path class="flow-path flow-join" data-flow="join" d="M 820,198 L 820,258" marker-end="url(#arr-join)"/>
+<path class="flow-path flow-join" data-flow="join" d="M 750,336 L 750,456" marker-end="url(#arr-join)"/>
+
+<g id="bubbles"></g>
+</svg>
+</div>
+
+<script>
+const COLORS = { desktop: ['#1f3a5f', '#58a6ff'], web: ['#1a3a22', '#3fb950'], mcp: ['#2d1a4a', '#d2a8ff'], join: ['#3a2a14', '#ffa657'] };
+const step = (f, n) => `<span class="step s-${f}">${n}</span>`;
+const INFO = {
+  '': `<strong>Overview.</strong> Three places run code: <strong>clients</strong> (the Electron desktop app on macOS, Windows and Linux; the same UI in any browser; AI agents),
+    the <strong>hub</strong> on the Raspberry Pi behind a Cloudflare tunnel, and any number of <strong>remote labs</strong> that dial out to the hub.
+    The desktop app works on its own (its devices, its local MCP); the browser and remote AI always go through the hub, which routes each call to the lab that owns the device.
+    Pick a flow above to see it step by step.
+    <table class="matrix">
+      <tr><th>Platform</th><th>Runs</th><th>Tested by</th></tr>
+      <tr><td>macOS</td><td>Desktop app (arm64/x64)</td><td>CI macos-15 · full suite locally · app launch + shell tab</td></tr>
+      <tr><td>Windows</td><td>Desktop app (x64/arm64)</td><td>CI windows-latest (POSIX-only tests skip there)</td></tr>
+      <tr><td>Linux</td><td>Desktop app (x64/arm64) · hub · lab agent</td><td>CI ubuntu-latest · full suite in Docker (arm64) · systemd installer e2e</td></tr>
+      <tr><td>Browser</td><td>Web client</td><td>renderer + web-server tests (Origin / JWT / CSP)</td></tr>
+    </table>`,
+  desktop: `<strong>Desktop session</strong> — the app on your own computer, no hub involved.<br>
+    ${step('desktop',1)}The <strong>renderer</strong> asks main (IPC via preload) to open a tab; it never holds a saved password.<br>
+    ${step('desktop',2)}<strong>Main / session-manager</strong> spawns ssh in a PTY (node-pty) and types the saved password itself; serial goes through serialport.<br>
+    ${step('desktop',3)}The same app also opens <strong>local shells</strong> on this computer. Output flows back to xterm.js; tabs are restored from session.json.`,
+  web: `<strong>Browser → lab</strong> — a person opens a terminal on a device in any lab they are a member of.<br>
+    ${step('web',1)}Browser → <strong>term.prateek.uk</strong>: Cloudflare Access signs the person in and adds a signed JWT.<br>
+    ${step('web',2)}Tunnel → <strong>web server :8790</strong> serves the renderer; the WebSocket <code>/ws</code> needs the same Origin and a valid JWT.<br>
+    ${step('web',3)}Every call goes to <strong>hub-rpc</strong>: it checks membership of the selected lab and maps ids per page.<br>
+    ${step('web',4)}hub-rpc picks that lab's <strong>LabLink</strong>.<br>
+    ${step('web',5)}The local lab: the Pi's own rpc runs it directly.<br>
+    ${step('web',6)}${step('web',7)}${step('web',8)}A remote lab: the call travels down the socket <em>the lab opened</em> to labs.prateek.uk.<br>
+    ${step('web',9)}The <strong>lab agent</strong> runs it (PTY / serial) next to the device; output comes back the same way, only to pages allowed to see it.`,
+  mcp: `<strong>AI over MCP</strong> — two independent paths.<br>
+    ${step('mcp',1)}Remote: the <strong>AI agent</strong> starts <code>prateek-term-mcp.js</code> (stdio).<br>
+    ${step('mcp',2)}It sends each JSON-RPC message to <strong>mcp.prateek.uk</strong> with a cloudflared token (a person) or a service token (headless).<br>
+    ${step('mcp',3)}Tunnel → <strong>mcp-http :8787</strong> turns that into an email (service tokens via service-tokens.json).<br>
+    ${step('mcp',4)}<strong>hub-agent</strong>: unknown tools refused; <code>roll_call</code> / <code>list_profiles</code> fan out to every lab you are in (5 s each); session ids are <code>&lt;labId&gt;:&lt;n&gt;</code>.<br>
+    ${step('mcp',5)}${step('mcp',6)}${step('mcp',7)}${step('mcp',8)}The call goes over the lab's link to its agent.<br>
+    ${step('mcp',9)}The lab agent runs <code>connect</code> / <code>run_command</code> on the device (AI-enabled profiles only; reservations respected).<br>
+    ${step('mcp',10)}Local: Claude on the <em>same computer</em> starts <code>src/mcp/server.js</code> (stdio) …<br>
+    ${step('mcp',11)}… which calls the <strong>http-bridge</strong> on 127.0.0.1:29419 with the mcp-token …<br>
+    ${step('mcp',12)}… and the desktop app's main process opens the session (saved-password typing is disarmed for MCP sessions).`,
+  join: `<strong>Add a lab</strong> — invite-only, created by a hub admin.<br>
+    ${step('join',1)}A hub admin opens Settings › Labs in the browser and creates "Prateek's Mac Lab".<br>
+    ${step('join',2)}hub-rpc stores only sha256(key) in labs.json and shows the install command <strong>once</strong>.<br>
+    ${step('join',3)}On the lab machine: <code>curl -H "Authorization: Bearer &lt;key&gt;" https://labs.prateek.uk/install.sh | sudo bash</code>.<br>
+    ${step('join',4)}${step('join',5)}The labs endpoint checks the key (rate-limited) and serves install.sh <em>with that key written in</em>, plus agent.tgz — so the key never passes through sudo, which logs the environment it keeps.<br>
+    ${step('join',6)}install.sh creates <code>prateek-lab</code>, builds as that user, swaps into root-owned /opt, writes the key to root-only lab.env and starts the unit; the agent dials <code>wss://labs…/agent</code>.<br>
+    ${step('join',7)}The endpoint checks the key again and waits for a hello with protocol 1 …<br>
+    ${step('join',8)}… then registers the LabLink and answers welcome{labId}: the lab is online in every member's switcher. Rotating the key or removing the lab drops the socket at once.`,
+  stores: '',
+};
+
+function number(flow) {
+  const g = document.getElementById('bubbles');
+  g.innerHTML = '';
+  if (!COLORS[flow]) return;
+  const [bg, fg] = COLORS[flow];
+  document.querySelectorAll(`.flow-path[data-flow="${flow}"]`).forEach((p, i) => {
+    const pt = p.getPointAtLength(p.getTotalLength() / 2);
+    g.insertAdjacentHTML('beforeend', `<g class="bubble"><circle cx="${pt.x}" cy="${pt.y}" r="9" fill="${bg}" stroke="${fg}"/><text x="${pt.x}" y="${pt.y + 3.5}" fill="${fg}" text-anchor="middle">${i + 1}</text></g>`);
+  });
+}
+
+function setFlow(flow) {
+  document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.flow === flow));
+  document.querySelectorAll('.flow-path').forEach((p) => p.classList.toggle('visible', p.dataset.flow === flow));
+  const stores = flow === 'stores';
+  document.getElementById('stores-panel').style.display = stores ? 'block' : 'none';
+  document.getElementById('svg-wrap').style.display = stores ? 'none' : '';
+  const panel = document.getElementById('info-panel');
+  panel.style.display = stores ? 'none' : '';
+  panel.className = `info-panel ${flow}`;
+  panel.innerHTML = INFO[flow];
+  number(flow);
+}
+
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setFlow(t.dataset.flow)));
+setFlow('');
+</script>
+</body>
+</html>
