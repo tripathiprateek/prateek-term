@@ -20,7 +20,9 @@
 const fs   = require('fs');
 const path = require('path');
 
-const MAIN_SRC = path.join(__dirname, '../../src/main/main.js');
+// Window-tab spawn args are resolved by resolveSpawn() in session-manager.js
+// (moved from main.js terminal:create).
+const MAIN_SRC = path.join(__dirname, '../../src/main/session-manager.js');
 const src = fs.readFileSync(MAIN_SRC, 'utf-8');
 
 // ─── Source-contract: -l is the default arg ──────────────────────────────
@@ -30,12 +32,12 @@ describe('PTY spawn — login shell (BUG-004)', () => {
   test('default args come from the per-OS login-shell resolver', () => {
     // Unix → ['-l']; Windows → []. Provided by platform.loginShellArgs().
     expect(src).toMatch(/platform\.loginShellArgs\(\)/);
-    expect(src).toMatch(/options\.args\s*\|\|\s*defaultArgs/);
+    expect(src).toMatch(/options\.args\s*\|\|\s*platform\.loginShellArgs\(\)/);
   });
 
   test('loginShellArgs resolves before pty.spawn call', () => {
     const loginIdx = src.indexOf('platform.loginShellArgs()');
-    const spawnIdx = src.indexOf('spawnTracked(shell');
+    const spawnIdx = src.indexOf('spawn(spec.shell');
     expect(loginIdx).toBeGreaterThan(-1);
     expect(spawnIdx).toBeGreaterThan(-1);
     expect(loginIdx).toBeLessThan(spawnIdx);

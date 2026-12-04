@@ -18,7 +18,7 @@
 
 ## A cross-platform terminal with native MCP support
 
-Prateek-Term is more than a terminal emulator. It exposes **13 MCP tools** that let AI agents (Claude Desktop, Claude Code, or any MCP client) connect to SSH devices, run commands, transfer files, add/remove profiles, and manage sessions — all through a standardized protocol.
+Prateek-Term is more than a terminal emulator. It exposes **14 MCP tools** that let AI agents (Claude Desktop, Claude Code, or any MCP client) connect to SSH devices, run commands, transfer files, add/remove profiles, and manage sessions — all through a standardized protocol.
 
 No plugins. No wrappers. Built in.
 
@@ -67,7 +67,7 @@ localhost-only HTTP bridge inside the running app — so your credentials never
 leave Prateek-Term. Architecture, security model and deployment are documented
 in **[docs/mcp.md](docs/mcp.md)**.
 
-13 tools:
+14 tools:
 
 | Tool | Description |
 |------|-------------|
@@ -84,6 +84,7 @@ in **[docs/mcp.md](docs/mcp.md)**.
 | `list_serial_ports` | List available serial ports on the host |
 | `add_profile` | Create a new connection profile (AI access off by default) |
 | `remove_profile` | Delete a profile (refuses if sessions active unless `force`) |
+| `roll_call` | Self-check: calls each link (server, token, app, AI-enabled profiles, optionally one device) and reports it present or absent, with the fix |
 
 ---
 
@@ -218,7 +219,7 @@ Claude: "Connect to my staging server and check disk usage"
 ```bash
 npm install          # install dependencies
 npm start            # run in development mode
-npm test             # run test suite (1119 tests, 67 suites)
+npm test             # run test suite (1152 tests, 69 suites)
 npm run lint         # lint source
 ```
 

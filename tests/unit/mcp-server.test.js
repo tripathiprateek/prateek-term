@@ -43,7 +43,7 @@ describe('mcp/server.js — source contracts', () => {
     expect(source).toContain('Make sure Prateek-Term is running');
   });
 
-  test('declares all 13 required MCP tools', () => {
+  test('declares all 14 required MCP tools', () => {
     const expectedTools = [
       'list_profiles',
       'list_sessions',
@@ -58,6 +58,7 @@ describe('mcp/server.js — source contracts', () => {
       'list_serial_ports',
       'add_profile',
       'remove_profile',
+      'roll_call',
     ];
     for (const tool of expectedTools) {
       expect(source).toContain(`name: '${tool}'`);
