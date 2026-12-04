@@ -1,0 +1,27 @@
+# systemd unit for the Prateek-Term web server (Milestone 1).
+# Install: copy to /etc/systemd/system/, replace __AUD__ with the Access
+# application's audience tag, then: systemctl daemon-reload && systemctl enable --now prateek-term-web
+[Unit]
+Description=Prateek-Term web client (behind Cloudflare Access)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/prateek-term-web/src/web
+Environment=PORT=8790
+Environment=HOST=127.0.0.1
+Environment=CF_ACCESS_TEAM=dabdemo.cloudflareaccess.com
+Environment=CF_ACCESS_AUD=__AUD__
+# The Pi has no en_US.UTF-8; without this, every shell warns about the locale.
+Environment=LANG=C.UTF-8
+Environment=LC_ALL=C.UTF-8
+Environment=PATH=/home/pi/node/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/pi/node/bin/node server.js
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

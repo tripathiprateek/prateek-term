@@ -83,8 +83,10 @@ describe('recovering profiles already corrupted on disk', () => {
     expect(q.map((e) => e.who)).toEqual(['pi@192.168.1.68']);
   });
 
-  test('the renderer mirror applies the same tolerance', () => {
-    expect(app).toContain("cp.authType === undefined && !!cp.password");
+  test('there is no renderer mirror to drift: main builds the only queue', () => {
+    // The renderer copy of buildPasswordQueue was removed when main took over
+    // typing passwords; the tolerance above is the only one that exists.
+    expect(app).not.toContain('function buildPasswordQueue');
   });
 });
 

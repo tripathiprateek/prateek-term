@@ -228,6 +228,7 @@
     ],
     "files": [
       "src/**/*",
+      "!src/web/**",
       "node_modules/**/*",
       "!node_modules/**/{CHANGELOG.md,README.md,readme.md,*.map}",
       "!node_modules/**/test{s,}/**",

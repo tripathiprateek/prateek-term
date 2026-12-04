@@ -9,13 +9,16 @@
  * never been set, so the drop fell through to the scp default.
  *
  * Cause: on macOS/Linux sshpass answers the jump hop inside the ProxyCommand's
- * own PTY, so "pi@…'s password:" never reaches the terminal. The queue kept that
- * entry forever and maybeFireOscInjection()'s length gate returned on every
- * chunk for the life of the tab — the cwd reporter was never injected.
+ * own PTY, so "pi@…'s password:" never reaches the terminal. The pending
+ * password entry stayed forever and maybeFireOscInjection()'s gate returned on
+ * every chunk for the life of the tab — the cwd reporter was never injected.
  *
- * This test runs the REAL renderer functions, lifted from app.js source (the
- * renderer cannot be required: it is a browser script with DOM globals), and
- * replays the exact byte sequence such a connection produces.
+ * Passwords are now typed by main (session-manager armPasswords; typing is
+ * tested in session-manager.test.js). The renderer keeps only tab._authPending
+ * and, on reaching a shell prompt, ends auth and tells main to disarm. This test
+ * runs the REAL renderer function, lifted from app.js source (the renderer cannot
+ * be required: it is a browser script with DOM globals), and replays the exact
+ * byte sequence such a connection produces.
  */
 
 const fs   = require('fs');
@@ -28,7 +31,8 @@ const APP = fs.readFileSync(
 function lift(name) {
   const start = APP.indexOf(`function ${name}(`);
   if (start === -1) throw new Error(`${name} not found in app.js`);
-  let depth = 0, i = APP.indexOf('{', start);
+  let depth = 0;
+  const i = APP.indexOf('{', start);
   for (let j = i; j < APP.length; j++) {
     if (APP[j] === '{') depth++;
     else if (APP[j] === '}' && --depth === 0) return APP.slice(start, j + 1);
@@ -36,43 +40,24 @@ function lift(name) {
   throw new Error(`unbalanced braces in ${name}`);
 }
 
-/** The password-drain block, lifted from setupTerminalListeners. */
-function liftDrain() {
-  const m = APP.match(/if \(tab\._pwdQueue && tab\._pwdQueue\.length\) \{[\s\S]*?\n {6}\}/);
-  if (!m) throw new Error('password-drain block not found in app.js');
-  return m[0];
-}
-
 function buildHarness() {
   const fired = [];
   const sent  = [];
+  const ended = [];
   const src = `
-    ${lift('buildPasswordQueue')}
     ${lift('maybeFireOscInjection')}
-    function onData(tab, data) {
-      const id = tab.ptyId;   // the real code closes over this from the IPC event
-      ${liftDrain()}
-      maybeFireOscInjection(tab, data);
-    }
-    return { buildPasswordQueue, onData };
+    return { onData: (tab, data) => maybeFireOscInjection(tab, data) };
   `;
   // Stubs for the few globals the lifted code touches.
   const fireOscInjection = (tab) => { fired.push(tab._oscWatchBuf); tab._oscInjected = true; };
   const sendOscPhase2    = () => {};
-  const window = { terminalAPI: { sendInput: (_id, s) => sent.push(s) } };
+  const window = { terminalAPI: { sendInput: (_id, s) => sent.push(s), endAuth: (id) => ended.push(id) } };
   const setTimeoutStub   = (fn) => { fn(); return 1; };   // run timers inline
   const api = new Function(
     'fireOscInjection', 'sendOscPhase2', 'window', 'setTimeout', 'clearTimeout', src,
   )(fireOscInjection, sendOscPhase2, window, setTimeoutStub, () => {});
-  return { ...api, fired, sent };
+  return { ...api, fired, sent, ended };
 }
-
-const NTC552 = {
-  protocol: 'ssh', host: '192.168.2.150', username: 'root',
-  authType: 'password', password: 'TARGETPW',
-  proxyEnabled: true, proxyHost: '192.168.1.68',
-  proxyUsername: 'pi', proxyPassword: 'JUMPPW',
-};
 
 /** What the PTY really emits — sshpass ate the jump prompt, so it is absent. */
 const MACOS_TRANSCRIPT = [
@@ -84,58 +69,47 @@ const MACOS_TRANSCRIPT = [
   'root@ntc-552:~# ',
 ];
 
-function newTab(h, profile) {
-  const tab = { protocol: 'ssh', ptyId: 1, _oscWatchBuf: '', _pwdBuf: '', _remoteCwd: null };
-  tab._pwdQueue = h.buildPasswordQueue(profile);
-  return tab;
+/** A tab main reported as still authenticating (createTerminal → authPending). */
+function newTab() {
+  return { protocol: 'ssh', ptyId: 7, _oscWatchBuf: '', _remoteCwd: null, _authPending: true };
 }
 
 describe('jump-host tab still gets a cwd reporter', () => {
-  test('the injection fires once the shell prompt appears', () => {
+  test('the injection fires once the shell prompt appears, and main is told auth is over', () => {
     const h = buildHarness();
-    const tab = newTab(h, NTC552);
-    expect(tab._pwdQueue).toHaveLength(2);          // jump + target
+    const tab = newTab();
     MACOS_TRANSCRIPT.forEach((c) => h.onData(tab, c));
 
-    expect(tab._pwdQueue).toHaveLength(0);          // was 1 — the orphaned jump hop
-    expect(h.fired).toHaveLength(1);                // was 0 — gate blocked forever
+    expect(tab._authPending).toBe(false);
+    expect(h.ended).toEqual([7]);          // main disarms the orphaned jump entry
+    expect(h.fired).toHaveLength(1);       // was 0 — gate blocked forever
   });
 
-  test('only the TARGET password is typed — the jump secret is never sent', () => {
+  test('the renderer types nothing itself — main does', () => {
     const h = buildHarness();
-    MACOS_TRANSCRIPT.forEach((c) => h.onData(newTab(h, NTC552), c));
-    expect(h.sent).toEqual(['TARGETPW\r']);
-    expect(h.sent.join('')).not.toContain('JUMPPW');
-  });
-
-  test('no later output can auto-type the orphaned jump password', () => {
-    const h = buildHarness();
-    const tab = newTab(h, NTC552);
+    const tab = newTab();
     MACOS_TRANSCRIPT.forEach((c) => h.onData(tab, c));
     h.onData(tab, 'passwd: password updated successfully\r\nroot@ntc-552:~# ');
-    h.onData(tab, '# grep -r password /etc/config\r\n');
-    expect(h.sent).toEqual(['TARGETPW\r']);         // still just the one
+    expect(h.sent).toEqual([]);
   });
 
   test('key-auth target behind a password jump host also gets injected', () => {
-    // Queue holds ONLY the jump entry, whose prompt never appears on macOS.
+    // Nothing ever prompts; the first thing seen is the shell.
     const h = buildHarness();
-    const tab = newTab(h, { ...NTC552, authType: 'key', password: '' });
-    expect(tab._pwdQueue).toHaveLength(1);
+    const tab = newTab();
     h.onData(tab, 'BusyBox v1.31.1 built-in shell (ash)\r\nroot@ntc-552:~# ');
     expect(h.fired).toHaveLength(1);
-    expect(h.sent).toEqual([]);                     // nothing typed at all
+    expect(h.ended).toEqual([7]);
   });
 
-  test('Windows (no sshpass) — both prompts shown, both answered in order', () => {
+  test('Windows (no sshpass) — both prompts shown, injection after the shell', () => {
     const h = buildHarness();
-    const tab = newTab(h, NTC552);
+    const tab = newTab();
     [
       "pi@192.168.1.68's password: ", '\r\n',
       "root@192.168.2.150's password: ", '\r\n',
       'root@ntc-552:~# ',
     ].forEach((c) => h.onData(tab, c));
-    expect(h.sent).toEqual(['JUMPPW\r', 'TARGETPW\r']);
     expect(h.fired).toHaveLength(1);
   });
 
@@ -143,9 +117,18 @@ describe('jump-host tab still gets a cwd reporter', () => {
     // The gate must still hold during authentication — a password prompt ends
     // in ':' and must never be mistaken for a shell prompt.
     const h = buildHarness();
-    const tab = newTab(h, NTC552);
+    const tab = newTab();
     h.onData(tab, "Warning: Permanently added '192.168.1.68' (ED25519)\r\n");
     h.onData(tab, "root@192.168.2.150's password: ");
     expect(h.fired).toHaveLength(0);
+    expect(h.ended).toEqual([]);
+  });
+
+  test('when main already announced auth is over, the prompt injects without re-telling it', () => {
+    const h = buildHarness();
+    const tab = { ...newTab(), _authPending: false };   // onTerminalAuth cleared it
+    h.onData(tab, 'root@ntc-552:~# ');
+    expect(h.fired).toHaveLength(1);
+    expect(h.ended).toEqual([]);
   });
 });

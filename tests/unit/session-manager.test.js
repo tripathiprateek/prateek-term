@@ -15,7 +15,7 @@ const os = require('os');
 const path = require('path');
 const { createHandoff } = require('../../src/main/pty-handoff');
 const {
-  createSessionManager, resolveSpawn, quoteForDisplay, displayCommand,
+  createSessionManager, resolveSpawn, quoteForDisplay, displayCommand, armPasswords,
 } = require('../../src/main/session-manager');
 
 function fakePty(pid) {
@@ -127,7 +127,7 @@ describe('tab tear-off: release, hold, adopt', () => {
     ptys[0].emit('held-1');
     ptys[0].emit('held-2');
     expect(output(oldWin)).toBe('');
-    expect(sessions.adopt(newWin, id)).toEqual({ success: true, lostOutput: false });
+    expect(sessions.adopt(newWin, id)).toEqual({ success: true, lostOutput: false, authPending: false });
     ptys[0].emit('+live');
     expect(output(newWin)).toBe('held-1held-2+live');
     expect(output(oldWin)).toBe('');
@@ -147,7 +147,7 @@ describe('tab tear-off: release, hold, adopt', () => {
     const id = sessions.create(fakeOwner(1), SPEC);
     sessions.release(id);
     ptys[0].exit(0);
-    expect(sessions.adopt(fakeOwner(2), id)).toEqual({ success: false, lostOutput: false });
+    expect(sessions.adopt(fakeOwner(2), id)).toEqual({ success: false, lostOutput: false, authPending: false });
   });
 
   test('an exit mid-tear-off leaves nothing held', () => {
@@ -285,6 +285,119 @@ describe('resolveSpawn: what a new local terminal runs, where, with which env', 
   test('Unix fallback is /bin/sh with the same args, in /', () => {
     expect(resolveSpawn({}, { platform: unix(), env: { HOME: '/' } }))
       .toMatchObject({ fallbackShell: '/bin/sh', fallbackArgs: ['-l'], fallbackCwd: '/' });
+  });
+});
+
+describe('password auto-typing happens in main, and always disarms', () => {
+  // Main types saved passwords so a browser renderer never has to hold them.
+  // The danger to guard against: a queue left armed types a stored password
+  // into the shell the next time any output says "password".
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  const JUMP = { who: 'pi@192.168.1.68', password: 'JUMPPW', kind: 'proxy' };
+  const TARGET = { who: 'root@192.168.2.150', password: 'TARGETPW', kind: 'target' };
+
+  function armed(queue, opts = {}) {
+    const term = fakePty(1);
+    const done = jest.fn();
+    const auth = armPasswords(term, queue, { onDone: done, ...opts });
+    return { term, auth, done };
+  }
+
+  test('each prompt gets its own host\'s password, after ssh has turned echo off', () => {
+    const { term, auth } = armed([JUMP, TARGET]);
+    auth.feed("pi@192.168.1.68's password: ");
+    expect(term.written).toEqual([]);
+    jest.advanceTimersByTime(300);
+    auth.feed("\r\nroot@192.168.2.150's password: ");
+    jest.advanceTimersByTime(300);
+    expect(term.written).toEqual(['JUMPPW\r', 'TARGETPW\r']);
+  });
+
+  test('when sshpass answered the jump hop, only the target is typed and it disarms', () => {
+    const { term, auth, done } = armed([JUMP, TARGET]);
+    auth.feed("root@192.168.2.150's password: ");
+    jest.advanceTimersByTime(300);
+    auth.feed('passwd: password updated successfully\r\n# grep -r password /etc\r\n');
+    jest.advanceTimersByTime(1000);
+    expect(term.written).toEqual(['TARGETPW\r']);
+    expect(term.written.join('')).not.toContain('JUMPPW');
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledWith('answered');
+    expect(auth.pending).toBe(false);
+  });
+
+  test('disarming ends it: a key login that never prompted cannot leak the password later', () => {
+    const { term, auth, done } = armed([TARGET]);
+    auth.end();
+    auth.feed("root@192.168.2.150's password: passwd: password updated\r\n");
+    jest.advanceTimersByTime(1000);
+    expect(term.written).toEqual([]);
+    expect(done).toHaveBeenCalledWith('ended');
+  });
+
+  test('a safety timeout disarms a queue nobody answered', () => {
+    const { term, auth, done } = armed([TARGET], { timeoutMs: 5000 });
+    jest.advanceTimersByTime(5000);
+    expect(done).toHaveBeenCalledWith('timeout');
+    auth.feed("root@192.168.2.150's password: ");
+    jest.advanceTimersByTime(1000);
+    expect(term.written).toEqual([]);
+  });
+
+  test('nothing to type means never armed, and nothing is announced', () => {
+    const { auth, done } = armed([]);
+    expect(auth.pending).toBe(false);
+    jest.advanceTimersByTime(200000);
+    expect(done).not.toHaveBeenCalled();
+  });
+
+  test('a window tab is typed for, and its window is told when authentication is over', () => {
+    const { sessions, ptys } = setup();
+    const win = fakeOwner(1);
+    const id = sessions.create(win, { ...SPEC, passwordQueue: [TARGET] });
+    ptys[0].emit("root@192.168.2.150's password: ");
+    jest.advanceTimersByTime(300);
+    expect(ptys[0].written).toEqual(['TARGETPW\r']);
+    expect(win.sent).toContainEqual(['terminal:auth', { id, pending: false }]);
+  });
+
+  test('the window can disarm its tab when it sees the shell prompt', () => {
+    const { sessions, ptys } = setup();
+    const id = sessions.create(fakeOwner(1), { ...SPEC, passwordQueue: [TARGET] });
+    sessions.endAuth(id);
+    ptys[0].emit("root@192.168.2.150's password: ");
+    jest.advanceTimersByTime(1000);
+    expect(ptys[0].written).toEqual([]);
+  });
+
+  test('the password is still typed while the tab is mid-tear-off and has no window', () => {
+    const { sessions, ptys } = setup();
+    const id = sessions.create(fakeOwner(1), { ...SPEC, passwordQueue: [TARGET] });
+    sessions.release(id);
+    ptys[0].emit("root@192.168.2.150's password: ");
+    jest.advanceTimersByTime(300);
+    expect(ptys[0].written).toEqual(['TARGETPW\r']);
+  });
+
+  test('adopting a tab reports whether main is still authenticating it', () => {
+    const { sessions, ptys } = setup();
+    const id = sessions.create(fakeOwner(1), { ...SPEC, passwordQueue: [TARGET] });
+    sessions.release(id);
+    expect(sessions.adopt(fakeOwner(2), id).authPending).toBe(true);
+    ptys[0].emit("root@192.168.2.150's password: ");
+    sessions.release(id);
+    expect(sessions.adopt(fakeOwner(3), id).authPending).toBe(false);
+  });
+
+  test('an exit cancels the safety timer without announcing anything', () => {
+    const { sessions, ptys } = setup();
+    const win = fakeOwner(1);
+    sessions.create(win, { ...SPEC, passwordQueue: [TARGET] });
+    ptys[0].exit(255);
+    jest.advanceTimersByTime(200000);
+    expect(win.sent.filter(([c]) => c === 'terminal:auth')).toHaveLength(0);
   });
 });
 

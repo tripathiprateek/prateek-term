@@ -785,40 +785,6 @@ async function ensureCloudflareToken(profile) {
 }
 
 /**
- * The passwords this connection will be asked for, in the order ssh asks.
- *
- * A jump-host connection produces TWO prompts:
- *   pi@192.168.1.68's password:      <- the jump host
- *   root@192.168.2.140's password:   <- the target
- * The old auto-type held a single password and fired on the first thing
- * matching /password/i, so on a jump connection it typed the TARGET password
- * into the JUMP prompt — wrong secret, wrong host — and then had nothing left
- * for the target. ssh prints "user@host's password:", so each entry carries
- * the user@host it belongs to and only answers its own prompt.
- *
- * On macOS/Linux sshpass answers the jump prompt before it is ever displayed,
- * so that entry simply never matches. On Windows there is no sshpass, which is
- * why the jump prompt appears at all — and why queueing it makes password jump
- * hosts work there without sshpass.
- */
-function buildPasswordQueue(cp) {
-  if (!cp || cp.protocol !== 'ssh') return [];
-  const who = (user, host) => (user ? `${user}@${host}` : String(host || ''));
-  const q = [];
-  if (cp.proxyEnabled && cp.proxyPassword && cp.proxyHost) {
-    q.push({ who: who(cp.proxyUsername, cp.proxyHost), password: cp.proxyPassword, kind: 'proxy' });
-  }
-  // authType may be MISSING on profiles written before the auth-button fix;
-  // a stored password is itself proof of password auth.
-  const targetIsPassword = cp.authType === 'password'
-    || (cp.authType === undefined && !!cp.password);
-  if (targetIsPassword && cp.password && cp.host) {
-    q.push({ who: who(cp.username, cp.host), password: cp.password, kind: 'target' });
-  }
-  return q;
-}
-
-/**
  * Parse OSC 7 — the standard shell-to-terminal cwd report:
  *   ESC ] 7 ; file://hostname/absolute/path ESC \
  * zsh/fish emit it by default; bash/sh need PROMPT_COMMAND (auto-injected for
@@ -1157,6 +1123,10 @@ async function createTab(options = {}) {
       cols: term.cols,
       rows: term.rows,
       cwd: options.cwd || null,
+      // Main types any saved password, looked up from the stored profile by id,
+      // so this renderer never needs to hold one.
+      connectionProfile: options.connectionProfile || null,
+      profileId: options.connectionProfile ? options.connectionProfile.id : null,
     };
 
     if (shellCommand) {
@@ -1170,14 +1140,24 @@ async function createTab(options = {}) {
       ptyOptions.shell = settingsState.defaultShell;
     }
 
-    const result = await window.terminalAPI.createTerminal(ptyOptions);
+    let result;
+    try {
+      result = await window.terminalAPI.createTerminal(ptyOptions);
+    } catch (err) {
+      // e.g. the web client refusing a local shell: say so in the tab, not silently.
+      term.write(`\r\n\x1b[31m[Could not open terminal: ${err.message}]\x1b[0m\r\n`);
+      tab.ptyId = null;
+      state.tabs.push(tab);
+      renderTabBar();
+      activateTab(tabId);
+      return tab;
+    }
     tab.ptyId = result.id;
 
-    // Arm auto-type for SSH connections with a saved password.
-    // Cleared in onTerminalData after first use so it fires exactly once.
+    // Main types any saved password (session-manager armPasswords) and says
+    // whether authentication is still pending; the OSC 7 injection waits for it.
     const cp = options.connectionProfile;
-    tab._pwdQueue = buildPasswordQueue(cp);
-    tab._pwdBuf = '';
+    tab._authPending = !!result.authPending;
     // Cloudflare Access tab: capture a rolling output tail so a failed connect
     // can be translated into an actionable hint on exit.
     if (cp && cp.protocol === 'ssh' && cp.cloudflareAccess) tab._cfHost = cp.host;
@@ -2156,16 +2136,20 @@ function maybeFireOscInjection(tab, data) {
   const atPrompt = /[#$>%]\s*$/.test(clean);
 
   // An interactive prompt means authentication is over: password prompts end in
-  // ':' and can never match this regex. Anything still queued was answered
-  // out-of-band — on macOS/Linux sshpass answers the jump hop inside the
-  // ProxyCommand's own PTY, so that prompt never reaches us at all. Discard it.
-  // Leaving it queued is what broke drag-drop: the length gate below then
-  // returned on every chunk for the life of the tab, the cwd reporter was never
-  // injected, _remoteCwd stayed null and uploads fell back to the remote home.
-  if (atPrompt && tab._pwdQueue && tab._pwdQueue.length) tab._pwdQueue = [];
+  // ':' and can never match this regex. Anything main still has queued was
+  // answered out-of-band — on macOS/Linux sshpass answers the jump hop inside
+  // the ProxyCommand's own PTY, so that prompt never reaches us at all. Tell
+  // main to disarm, so a stored password can never be typed into this shell.
+  // Staying "pending" is what broke drag-drop: the gate below then returned on
+  // every chunk for the life of the tab, the cwd reporter was never injected,
+  // _remoteCwd stayed null and uploads fell back to the remote home.
+  if (atPrompt && tab._authPending) {
+    tab._authPending = false;
+    window.terminalAPI.endAuth(tab.ptyId);
+  }
 
-  // Password auto-type still pending → keep waiting, we're not at shell yet
-  if (tab._pwdQueue && tab._pwdQueue.length) return;   // still authenticating
+  // Main may still type a password → keep waiting, we're not at shell yet
+  if (tab._authPending) return;   // still authenticating
 
   if (atPrompt) {
     clearTimeout(tab._oscDebounceTimer);
@@ -2756,6 +2740,8 @@ async function reconnectTab(tab) {
         cols: tab.term.cols,
         rows: tab.term.rows,
         cwd:  tab.connectionProfile?.cwd || null,
+        connectionProfile: tab.connectionProfile || null,
+        profileId: tab.connectionProfile ? tab.connectionProfile.id : null,
       };
       if (shellCommand) {
         ptyOptions.shell         = shellCommand;
@@ -2765,9 +2751,8 @@ async function reconnectTab(tab) {
       }
       const result = await window.terminalAPI.createTerminal(ptyOptions);
       tab.ptyId = result.id;
-      // Re-arm auto-type on reconnect
-      tab._pwdQueue = buildPasswordQueue(tab.connectionProfile);
-      tab._pwdBuf = '';
+      // Main re-arms password typing for the new PTY; wait for it again.
+      tab._authPending = !!result.authPending;
       // Reset cwd-restore guard so reconnect can re-run it if needed
       tab._cwdRestoreFired = false;
       if (shellCommand && result.debugCmd) {
@@ -2851,34 +2836,17 @@ function flushPendingTerminalEvents(tab) {
 // ===== Terminal Data Listener =====
 
 function setupTerminalListeners() {
+  // Main finished (or stopped) typing saved passwords for this PTY.
+  window.terminalAPI.onTerminalAuth(({ id }) => {
+    const tab = state.tabs.find((t) => t.ptyId === id);
+    if (tab) tab._authPending = false;
+  });
+
   window.terminalAPI.onTerminalData(({ id, data }) => {
     const tab = state.tabs.find((t) => t.ptyId === id);
     if (tab) {
-      // Auto-type SSH password when server prompts for it.
-      // Uses a rolling 256-char buffer so "password" split across two PTY
-      // data chunks is still detected. Removes the entry immediately
-      // so the password is sent exactly once per connection.
-      if (tab._pwdQueue && tab._pwdQueue.length) {
-        tab._pwdBuf = ((tab._pwdBuf || '') + data).slice(-256);
-        if (/password/i.test(tab._pwdBuf)) {
-          // Answer the prompt that names THIS host. Falling back to the only
-          // remaining entry keeps single-hop connections working even if the
-          // server words its prompt differently.
-          let i = tab._pwdQueue.findIndex((e) => e.who && tab._pwdBuf.includes(e.who));
-          // Never guess for a jump hop — sshpass answers that one inside the
-          // ProxyCommand's own PTY, so an unmatched proxy entry means "already
-          // done", not "this prompt is probably it".
-          if (i === -1 && tab._pwdQueue.length === 1 && tab._pwdQueue[0].kind !== 'proxy') i = 0;
-          if (i !== -1) {
-            // A prompt from hop i proves every earlier hop is already through.
-            // Drop them with it — see answerPasswordPrompt in ssh-utils.js.
-            const entry = tab._pwdQueue.splice(0, i + 1)[i];
-            tab._pwdBuf = '';
-            // 300 ms: enough time for SSH to put the PTY in no-echo mode
-            setTimeout(() => window.terminalAPI.sendInput(id, entry.password + '\r'), 300);
-          }
-        }
-      }
+      // Saved passwords are typed by main (session-manager armPasswords), so
+      // this renderer never holds one.
 
       // Detect shell prompt → trigger OSC 7 reporter injection (SSH tabs).
       // Replaces the old setTimeout(1500) which fired too early on slow
@@ -3294,6 +3262,8 @@ async function adoptTab(tearOffData) {
   // Take ownership of the PTY — main process now routes data here and
   // replays anything it held while the PTY had no window.
   const adopted = await window.terminalAPI.adoptTerminal(ptyId);
+  // Main may still be typing a password for this PTY; wait for it here too.
+  tab._authPending = !!(adopted && adopted.authPending);
 
   // The PTY can be gone by now — it may have exited during the hand-off, or the
   // tab may already have been sitting on an exit banner when it was dragged.
@@ -5349,6 +5319,13 @@ async function openSettings() {
     }
   }
 
+  // Web client only: local terminals toggle (the server enforces it; unset = on)
+  const webLocalSection = document.getElementById('settings-web-local-section');
+  if (webLocalSection && window.terminalAPI.isWeb) {
+    webLocalSection.classList.remove('hidden');
+    document.getElementById('toggle-web-local-shell').checked = settingsState.webLocalShell !== false;
+  }
+
   // MCP toggle + port
   const mcpToggle = document.getElementById('toggle-mcp-enabled');
   const mcpPortEl = document.getElementById('settings-mcp-port');
@@ -5595,6 +5572,8 @@ async function saveSettings() {
   if (browserEl) settingsState.linkBrowser = browserEl.value || '';
   const chanEl = document.getElementById('settings-update-channel');
   if (chanEl) settingsState.updateChannel = chanEl.value || 'auto';
+  const webLocalEl = document.getElementById('toggle-web-local-shell');
+  if (webLocalEl && window.terminalAPI.isWeb) settingsState.webLocalShell = webLocalEl.checked;
 
   await window.terminalAPI.saveSettings(settingsState);
   applyTheme(settingsState.theme);
@@ -5680,30 +5659,175 @@ async function importSSHConfig() {
   setSettingsStatus(`Imported ${newProfiles.length} host(s).`);
 }
 
+/**
+ * A JSON import updates profiles with the same id (in place) and appends new
+ * ones. Returns new arrays/objects; the inputs are not changed.
+ */
+function mergeImportedProfiles(existing, imported) {
+  const incoming = imported.filter((p) => p && typeof p === 'object');
+  const byId = new Map(incoming.map((p) => [p.id, p]));
+  const existingIds = new Set(existing.map((p) => p.id));
+  const updated = existing.filter((p) => byId.has(p.id)).length;
+  const added = incoming.filter((p) => !existingIds.has(p.id));
+  return { profiles: [...existing.map((p) => byId.get(p.id) || p), ...added], added: added.length, updated };
+}
+
 async function importJSON() {
   setSettingsStatus('Importing…');
   const imported = await window.terminalAPI.importJSON();
   if (!imported) { setSettingsStatus('Import cancelled or invalid file.', true); return; }
 
-  const existingIds = new Set(state.profiles.map(p => p.id));
-  const newProfiles = imported.filter(p => !existingIds.has(p.id));
-  state.profiles = [...state.profiles, ...newProfiles];
+  const merged = mergeImportedProfiles(state.profiles, imported);
+  state.profiles = merged.profiles;
   await window.terminalAPI.saveProfiles(state.profiles);
   renderProfilesList();
   renderSidebarHosts();
-  setSettingsStatus(`Imported ${newProfiles.length} host(s).`);
+  setSettingsStatus(`Imported ${merged.added} new host(s), updated ${merged.updated}.`);
+}
+
+/** The profiles whose ids are in `checkedIds`, in their original order. */
+function selectProfiles(profiles, checkedIds) {
+  return profiles.filter((p) => checkedIds.has(p.id));
+}
+
+/** Each tag once, with its colour and how many of `profiles` carry it; most used first. */
+function exportTagOptions(profiles) {
+  const byName = new Map();
+  profiles.forEach((p) => (p.tags || []).forEach((t) => {
+    const cur = byName.get(t.name) || { name: t.name, color: t.color, count: 0 };
+    byName.set(t.name, { ...cur, count: cur.count + 1 });
+  }));
+  return [...byName.values()].sort((a, b) => b.count - a.count);
+}
+
+/** Ids of profiles carrying any of the active tag names; every id when none is active. */
+function idsForTags(profiles, activeTags) {
+  const hit = (p) => activeTags.size === 0 || (p.tags || []).some((t) => activeTags.has(t.name));
+  return new Set(profiles.filter(hit).map((p) => p.id));
+}
+
+/** Small coloured tag label (text only, never HTML). */
+function tagLabel(tag, className) {
+  const el = document.createElement('span');
+  el.className = className;
+  el.style.background = `${tag.color}20`;
+  el.style.color = tag.color;
+  el.textContent = tag.name;
+  return el;
+}
+
+/** The tag chips above the export list: clicking one ticks the profiles carrying it. */
+function renderExportTagChips(profiles, boxes, refresh) {
+  const row = document.getElementById('export-picker-tags');
+  const active = new Set();
+  row.replaceChildren();
+  const options = exportTagOptions(profiles);
+  row.classList.toggle('hidden', options.length === 0);
+  if (!options.length) return () => {};
+  const label = document.createElement('span');
+  label.className = 'export-picker-tags-label';
+  label.textContent = 'Tags:';
+  row.appendChild(label);
+  const chips = options.map((tag) => {
+    const chip = tagLabel(tag, 'sidebar-tag-chip');
+    chip.setAttribute('role', 'button');
+    chip.tabIndex = 0;
+    chip.title = `Select the ${tag.count} profile(s) tagged ${tag.name}`;
+    chip.append(` ${tag.count}`);
+    const toggle = () => {
+      if (active.has(tag.name)) active.delete(tag.name); else active.add(tag.name);
+      chip.classList.toggle('active', active.has(tag.name));
+      const ids = idsForTags(profiles, active);
+      boxes.forEach((b) => { b.checked = ids.has(b.value); });
+      refresh();
+    };
+    chip.onclick = toggle;
+    chip.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+    row.appendChild(chip);
+    return chip;
+  });
+  // Select all / none start over: no tag is active any more.
+  return () => { active.clear(); chips.forEach((c) => c.classList.remove('active')); };
+}
+
+/**
+ * Ask which profiles to export: a checklist (all ticked) in #export-picker-modal,
+ * with the profiles' tags offered as one-click selections.
+ * Resolves to the chosen profiles, or null when cancelled.
+ */
+function pickProfilesToExport(profiles, title) {
+  const modal = document.getElementById('export-picker-modal');
+  const list = document.getElementById('export-picker-list');
+  const count = document.getElementById('export-picker-count');
+  const ok = document.getElementById('export-picker-ok');
+  document.getElementById('export-picker-title').textContent = title;
+  list.replaceChildren();
+  const boxes = profiles.map((p) => {
+    const row = document.createElement('label');
+    row.className = 'export-picker-row';
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = true;
+    box.value = p.id;
+    const name = document.createElement('span');
+    name.className = 'export-picker-name';
+    name.textContent = p.name || p.host || '(unnamed)';
+    const where = document.createElement('span');
+    where.className = 'export-picker-host';
+    where.textContent = [p.protocol, p.host].filter(Boolean).join(' · ');
+    where.title = where.textContent;
+    const tags = document.createElement('span');
+    tags.className = 'export-picker-row-tags';
+    (p.tags || []).forEach((t) => tags.appendChild(tagLabel(t, 'export-picker-row-tag')));
+    row.append(box, name, tags, where);
+    list.appendChild(row);
+    return box;
+  });
+  const refresh = () => {
+    const n = boxes.filter((b) => b.checked).length;
+    count.textContent = `${n} of ${boxes.length} selected`;
+    ok.disabled = n === 0;
+  };
+  list.onchange = refresh;
+  const clearTags = renderExportTagChips(profiles, boxes, refresh);
+  document.getElementById('export-picker-all').onclick = () => { clearTags(); boxes.forEach((b) => { b.checked = true; }); refresh(); };
+  document.getElementById('export-picker-none').onclick = () => { clearTags(); boxes.forEach((b) => { b.checked = false; }); refresh(); };
+  refresh();
+  modal.classList.remove('hidden');
+  ok.focus();
+
+  return new Promise((resolve) => {
+    const done = (value) => {
+      modal.classList.add('hidden');
+      document.removeEventListener('keydown', onKey, true);
+      resolve(value);
+    };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+    document.addEventListener('keydown', onKey, true);
+    ok.onclick = () => done(selectProfiles(profiles, new Set(boxes.filter((b) => b.checked).map((b) => b.value))));
+    document.getElementById('export-picker-cancel').onclick = () => done(null);
+    document.getElementById('export-picker-close').onclick = () => done(null);
+    modal.querySelector('.modal-backdrop').onclick = () => done(null);
+  });
 }
 
 async function exportSSHConfig() {
+  const chosen = await pickProfilesToExport(state.profiles, 'Export as SSH Config');
+  if (!chosen) { setSettingsStatus('Export cancelled.', true); return; }
   setSettingsStatus('Exporting…');
-  const ok = await window.terminalAPI.exportSSHConfig(state.profiles);
-  setSettingsStatus(ok ? 'Exported SSH Config.' : 'Export cancelled.', !ok);
+  const ok = await window.terminalAPI.exportSSHConfig(chosen);
+  setSettingsStatus(ok ? `Exported ${chosen.length} profile(s) as SSH Config.` : 'Export cancelled.', !ok);
 }
 
 async function exportJSON() {
+  const chosen = await pickProfilesToExport(state.profiles, 'Export as JSON');
+  if (!chosen) { setSettingsStatus('Export cancelled.', true); return; }
   setSettingsStatus('Exporting…');
-  const ok = await window.terminalAPI.exportJSON(state.profiles);
-  setSettingsStatus(ok ? 'Exported JSON.' : 'Export cancelled.', !ok);
+  const res = await window.terminalAPI.exportJSON(chosen);
+  const missing = (res && res.missingKeys) || [];
+  if (!res) setSettingsStatus('Export cancelled.', true);
+  else if (missing.length) setSettingsStatus(`Exported JSON. Key file not found, exported without its key: ${missing.join(', ')}`, true);
+  else setSettingsStatus('Exported JSON.');
 }
 
 // ===== Actions Import / Export =====

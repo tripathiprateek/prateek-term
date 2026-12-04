@@ -16,6 +16,57 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createHandoff } = require('./pty-handoff');
+const { answerPasswordPrompt } = require('./ssh-utils');
+
+/**
+ * Type saved passwords into a PTY as ssh asks for them, then disarm.
+ *
+ * Main does this (not the renderer) so a browser never has to hold a saved
+ * password. Each queue entry answers only the prompt naming its own user@host
+ * (ssh-utils answerPasswordPrompt). The danger is a queue left armed: it would
+ * type a stored password into the shell the next time any output says
+ * "password". So it always disarms — when the last entry is typed, when the
+ * caller ends it (the renderer saw a shell prompt), or after a safety timeout.
+ *
+ * @param {{write: Function}} term
+ * @param {Array} queue   from ssh-utils buildPasswordQueue; copied, not mutated
+ * @param {{typeDelayMs?: number, timeoutMs?: number, onDone?: Function}} [opts]
+ */
+function armPasswords(term, queue, { typeDelayMs = 300, timeoutMs = 120000, onDone = () => {} } = {}) {
+  let pending = Array.isArray(queue) && queue.length ? [...queue] : null;
+  let buf = '';
+  let timer = null;
+
+  const stop = (why, notify) => {
+    if (!pending) return;
+    pending = null;
+    buf = '';
+    clearTimeout(timer);
+    if (notify) onDone(why);
+  };
+
+  if (pending) {
+    timer = setTimeout(() => stop('timeout', true), timeoutMs);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+  }
+
+  return {
+    get pending() { return !!pending; },
+    feed(data) {
+      if (!pending) return;
+      // Rolling tail so a prompt split across two chunks still matches.
+      buf = (buf + data).slice(-256);
+      const pwd = answerPasswordPrompt(pending, buf);
+      if (pwd === null) return;
+      buf = '';
+      // 300 ms: enough time for ssh to put the PTY in no-echo mode.
+      setTimeout(() => { try { term.write(`${pwd}\r`); } catch { /* exited */ } }, typeDelayMs);
+      if (!pending.length) stop('answered', true);
+    },
+    end: () => stop('ended', true),
+    cancel: () => stop('cancelled', false),
+  };
+}
 
 /** Quote one token so a logged command can be pasted back into a shell intact. */
 function quoteForDisplay(tok) {
@@ -95,8 +146,11 @@ function resolveSpawn(options = {}, { platform, env: baseEnv = process.env, log 
  * @param {Function} [deps.log]
  * @param {object}   [deps.handoff] tear-off buffer (pty-handoff); injectable for tests
  */
-function createSessionManager({ spawn, log = () => {}, handoff = createHandoff() }) {
+function createSessionManager({
+  spawn, log = () => {}, handoff = createHandoff(), typeDelayMs = 300, authTimeoutMs = 120000,
+}) {
   const terminals = new Map(); // id -> pty (the MCP bridge reads this too)
+  const auths = new Map();     // id -> armPasswords handle, while a password may still be typed
   const owners = new Map();    // id -> owner
   // An owner (webContents) cannot be read once its window has closed, so its id
   // is recorded separately — that is what window-close cleanup matches against.
@@ -111,6 +165,9 @@ function createSessionManager({ spawn, log = () => {}, handoff = createHandoff()
   }
 
   function forget(id) {
+    const auth = auths.get(id);
+    if (auth) auth.cancel();
+    auths.delete(id);
     terminals.delete(id);
     owners.delete(id);
     ownerIds.delete(id);
@@ -141,7 +198,20 @@ function createSessionManager({ spawn, log = () => {}, handoff = createHandoff()
     // UI-spawned PTYs are NOT registered with the MCP bridge: an AI writing into
     // the user's own terminal would leak sentinel markers and clobber state.
 
+    const auth = armPasswords(term, spec.passwordQueue, {
+      typeDelayMs,
+      timeoutMs: authTimeoutMs,
+      onDone: () => {
+        auths.delete(id);
+        const current = owners.get(id);
+        if (current && !current.isDestroyed()) current.send('terminal:auth', { id, pending: false });
+      },
+    });
+    if (auth.pending) auths.set(id, auth);
+
     term.onData((data) => {
+      // Before the hold: a password prompt is answered even mid-tear-off.
+      auth.feed(data);
       // Mid-tear-off this PTY has no window; hold rather than send to the one
       // that just let go. The hold must short-circuit before the owner lookup.
       if (handoff.hold(id, data)) return;
@@ -170,11 +240,12 @@ function createSessionManager({ spawn, log = () => {}, handoff = createHandoff()
     for (const data of backlog) owner.send('terminal:data', { id, data });
     if (!terminals.has(id)) {
       log(`[pty:${id}] adopt FAILED — terminal exited during the hand-off (replayed ${backlog.length} chunk(s))`);
-      return { success: false, lostOutput };
+      return { success: false, lostOutput, authPending: false };
     }
     setOwner(id, owner);
     log(`[pty:${id}] adopted by new window (replayed ${backlog.length} held chunk(s)${lostOutput ? ', some output was dropped' : ''})`);
-    return { success: true, lostOutput };
+    // The new window must keep waiting if main is still typing a password.
+    return { success: true, lostOutput, authPending: auths.has(id) };
   }
 
   /** The old owner let go; hold output until someone adopts. No owner's close can claim it meanwhile. */
@@ -184,6 +255,12 @@ function createSessionManager({ spawn, log = () => {}, handoff = createHandoff()
     owners.delete(id);
     ownerIds.delete(id);
     log(`[pty:${id}] released by old window — holding output until adopted`);
+  }
+
+  /** The renderer reached a shell prompt: authentication is over, type nothing more. */
+  function endAuth(id) {
+    const auth = auths.get(id);
+    if (auth) auth.end();
   }
 
   function input(id, data) {
@@ -233,8 +310,8 @@ function createSessionManager({ spawn, log = () => {}, handoff = createHandoff()
     terminals,
     nextId,
     get: (id) => terminals.get(id),
-    create, adopt, release, input, resize, kill, closeOwner, killAll,
+    create, adopt, release, endAuth, input, resize, kill, closeOwner, killAll,
   };
 }
 
-module.exports = { createSessionManager, resolveSpawn, quoteForDisplay, displayCommand };
+module.exports = { createSessionManager, resolveSpawn, quoteForDisplay, displayCommand, armPasswords };

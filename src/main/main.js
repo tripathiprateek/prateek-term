@@ -37,6 +37,8 @@ const {
   buildFTPCommand,
   parseSSHConfig,
   profilesToSSHConfig,
+  inlineKeyFiles,
+  fillDefaultUser,
   findCloudflared,
   buildCloudflareProxyFlags,
   buildJumpHostProxyCommand,
@@ -45,7 +47,7 @@ const {
   cloudflareErrorHint,
   sshErrorHint,
   buildPasswordQueue,
-  answerPasswordPrompt,
+  withStoredSecrets,
 } = require('./ssh-utils');
 
 // Per-OS resolvers (shell, browser/binary discovery, config paths, agent socket).
@@ -54,7 +56,7 @@ const { redactSecrets } = require('./redact');
 const { isSafeExternalUrl } = require('./external-links');
 const browsers = require('./browsers');
 const { checkDependencies } = require('./dependencies');
-const { createSessionManager, resolveSpawn, displayCommand } = require('./session-manager');
+const { createSessionManager, resolveSpawn, displayCommand, armPasswords } = require('./session-manager');
 const { createExitTracker } = require('./pty-exit-tracker');
 const { runHealthChecks } = require('./health-checks');
 
@@ -873,12 +875,24 @@ function findShell() {
   return platform.findShell();
 }
 
+/**
+ * Saved passwords for a window tab's SSH connection, typed by main so the
+ * renderer — a browser, in the web client — never has to hold them. A password
+ * the renderer did not send is filled in from the stored profile, by id.
+ */
+function passwordQueueFor(passed, profileId) {
+  if (!passed) return [];
+  const stored = profileId ? loadProfiles().find((p) => p.id === profileId) : null;
+  return buildPasswordQueue(withStoredSecrets(passed, stored));
+}
+
 ipcMain.handle('terminal:create', (event, options = {}) => {
   // The creating window owns the terminal, so a torn-off window never receives
   // another window's output. Spawn rules and ownership: session-manager.js.
-  const spec = resolveSpawn(options, { platform, log: dbgLog });
+  const passwordQueue = passwordQueueFor(options.connectionProfile, options.profileId);
+  const spec = { ...resolveSpawn(options, { platform, log: dbgLog }), passwordQueue };
   const id = sessions.create(event.sender, spec);
-  return { id, debugCmd: displayCommand(spec.shell, spec.args) };
+  return { id, debugCmd: displayCommand(spec.shell, spec.args), authPending: passwordQueue.length > 0 };
 });
 
 // Re-route terminal data to the new owner window (used by tab tear-off)
@@ -891,6 +905,8 @@ ipcMain.on('terminal:release', (event, { id }) => sessions.release(id));
 ipcMain.on('terminal:input', (event, { id, data }) => sessions.input(id, data));
 ipcMain.on('terminal:resize', (event, { id, cols, rows }) => sessions.resize(id, cols, rows));
 ipcMain.on('terminal:kill', (event, { id }) => sessions.kill(id));
+// The renderer reached a shell prompt: authentication is over, disarm password typing.
+ipcMain.on('terminal:auth-done', (event, { id }) => sessions.endAuth(id));
 
 // ---------- Connection Protocol Handlers ----------
 // All command-building functions are imported from ./ssh-utils.js
@@ -1328,8 +1344,14 @@ ipcMain.handle('profiles:export-json', async (event, profiles) => {
   });
   if (res.canceled || !res.filePath) return false;
   try {
-    fs.writeFileSync(res.filePath, JSON.stringify(profiles, null, 2), 'utf-8');
-    return true;
+    // Key-file profiles carry the key content, and an empty SSH username becomes
+    // this computer's login name, so the export works the same elsewhere.
+    const out = inlineKeyFiles(fillDefaultUser(Array.isArray(profiles) ? profiles : [], os.userInfo().username), {
+      readFile: (p) => fs.readFileSync(p, 'utf-8'), home: os.homedir(),
+    });
+    fs.writeFileSync(res.filePath, JSON.stringify(out.profiles, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    if (out.missing.length) dbgLog(`[export] key file not readable for: ${out.missing.join(', ')}`);
+    return { ok: true, missingKeys: out.missing };
   } catch (e) {
     return false;
   }
@@ -2009,25 +2031,15 @@ function spawnPtyForBridge(options) {
     }
   });
 
-  // Auto-type passwords for SSH sessions created via MCP. One entry per hop,
-  // each answering only the prompt that names its own host — a jump-host
-  // connection is asked twice, and the target's password must not be sent to
-  // the jump host.
-  let pwdBuf = '';
-  const pwdQueue = buildPasswordQueue(options._pwdProfile);
-  if (pwdQueue.length) {
-    term.onData((data) => {
-      if (!pwdQueue.length) return;   // every hop answered
-      pwdBuf = (pwdBuf + data).slice(-256);
-      // answerPasswordPrompt removes the matched entry, so a retry prompt
-      // ("Permission denied, try again") cannot re-send the same password.
-      const pwd = answerPasswordPrompt(pwdQueue, pwdBuf);
-      if (pwd !== null) {
-        pwdBuf = '';
-        setTimeout(() => term.write(pwd + '\r'), 300);
-      }
-    });
-  }
+  // Auto-type passwords for SSH sessions created via MCP: one entry per hop,
+  // each answering only the prompt that names its own host. MCP has no renderer
+  // to report the shell prompt, so the queue disarms when the last password is
+  // typed or after a safety timeout — a key login that never prompts can then
+  // never have its stored password typed into the shell later.
+  const auth = armPasswords(term, buildPasswordQueue(options._pwdProfile), {
+    onDone: (why) => dbgLog(`[MCP bridge] pty:${id} password typing disarmed (${why})`),
+  });
+  term.onData((data) => auth.feed(data));
 
   const cleanupFiles = options._cleanupFiles || [];
   term.onExit(({ exitCode }) => {
@@ -2037,6 +2049,7 @@ function spawnPtyForBridge(options) {
     // upload into an HTTP 500 — see scpFailed in http-bridge.js.
     bridge.noteExit(id, exitCode);
     terminals.delete(id);
+    auth.cancel();
     for (const f of cleanupFiles) { try { fs.unlinkSync(f); } catch { /* gone */ } }
   });
 
