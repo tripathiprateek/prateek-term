@@ -224,7 +224,7 @@ CI builds all three in a matrix (`.github/workflows/ci.yml`) and attaches every 
 
 ## Requirements
 
-- macOS 12+ / Windows 10+ / a modern Linux desktop
+- macOS 13+ / Windows 10+ / a modern Linux desktop
 - Node.js 18+
 
 ### Platform notes

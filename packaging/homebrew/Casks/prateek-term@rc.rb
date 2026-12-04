@@ -16,7 +16,7 @@ cask "prateek-term@rc" do
   # The build is arm64-only. Failing loudly here beats installing an app that
   # cannot launch on Intel.
   depends_on arch: :arm64
-  depends_on macos: :big_sur
+  depends_on macos: :ventura
 
   # Both casks install the same Prateek-Term.app, so they genuinely collide.
   conflicts_with cask: "prateek-term"
