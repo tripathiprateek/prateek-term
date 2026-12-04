@@ -21,6 +21,7 @@ const { exec, spawn } = require('child_process');
 
 // MCP HTTP bridge — exposes running sessions to AI clients via localhost
 const bridge = require('./http-bridge');
+const mcpDeploy = require('./mcp-deploy');
 
 // Pure utility functions — kept in a separate module so they can be unit-tested
 // without requiring Electron.
@@ -812,6 +813,18 @@ app.whenReady().then(() => {
 
   createWindow();
 
+  // Bring the MCP server copy that AI clients launch up to this build. Only a packaged
+  // build has such a copy (dev runs server.js straight from the tree), and the refresh
+  // never creates one — that stays the Register button's job. Running servers notice the
+  // new file and exit so their client respawns them (see src/mcp/server.js).
+  if (app.isPackaged) {
+    const deployed = mcpDeploy.refreshDeployedServer({
+      src:  bundledMcpServerPath(),
+      dest: mcpServerPath(),
+    });
+    dbgLog(`[MCP] server copy: ${JSON.stringify(deployed)}`);
+  }
+
   // Start MCP bridge if user has enabled it in settings
   startBridgeIfEnabled();
 
@@ -1172,6 +1185,8 @@ ipcMain.handle('settings:save', (event, settings) => {
 ipcMain.handle('mcp:status', () => ({
   running: bridge.isRunning(),
   port:    bridge.getPort(),
+  // Which server file clients launch and whether it is this build's — shown in Settings → AI / MCP.
+  server:  mcpDeploy.describeServer({ src: bundledMcpServerPath(), dest: mcpServerPath() }),
 }));
 
 // ── MCP auto-registration ────────────────────────────────────────────────────
@@ -1189,6 +1204,15 @@ function mcpServerPath() {
     return path.join(os.homedir(), '.prateek-term', 'mcp', 'server.js');
   }
   return path.join(app.getAppPath(), 'src', 'mcp', 'server.js');
+}
+
+// The server.js that ships inside this build. A packaged build keeps it unpacked beside
+// app.asar (an external Node cannot execute a script from inside the asar); dev has no
+// copy at all and runs it from the tree, so bundled and deployed are the same file.
+function bundledMcpServerPath() {
+  return app.isPackaged
+    ? path.join(app.getAppPath().replace('app.asar', 'app.asar.unpacked'), 'src', 'mcp', 'server.js')
+    : mcpServerPath();
 }
 
 // Resolve the node binary to launch the MCP server with, per OS.
@@ -1214,7 +1238,7 @@ ipcMain.handle('mcp:register', async () => {
   if (app.isPackaged) {
     const mcpDir = path.join(os.homedir(), '.prateek-term', 'mcp');
     if (!fs.existsSync(mcpDir)) fs.mkdirSync(mcpDir, { recursive: true });
-    const srcServer = path.join(app.getAppPath().replace('app.asar', 'app.asar.unpacked'), 'src', 'mcp', 'server.js');
+    const srcServer = bundledMcpServerPath();
     const destServer = path.join(mcpDir, 'server.js');
     fs.copyFileSync(srcServer, destServer);
     // Install MCP SDK if not present

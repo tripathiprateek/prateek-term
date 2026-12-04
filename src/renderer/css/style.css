@@ -2842,6 +2842,16 @@ code {
   color: var(--text-primary);
 }
 
+.mcp-server-info {
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  /* Wrap at spaces, and only mid-token when a long path forces it. break-all split
+     "this build" as "this bui/ld". */
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .mcp-status-badge {
   font-size: 11px;
   font-weight: 600;

@@ -145,7 +145,7 @@
     <div class="store-card" style="border-color:#d2a8ff44;">
       <div class="store-card-header">
         <div class="store-icon" style="background:#2d1a4a;">💾</div>
-        <div><h3>localStorage — Session Store</h3><div class="store-path">window.localStorage · browser-side</div></div>
+        <div><h3>session.json — Session Store</h3><div class="store-path">userData/session.json · written by the main process</div></div>
       </div>
       <div class="store-body">
         <div class="store-row"><span class="store-label lbl-what">WHAT</span><span class="store-row-text">Serialized tab state: title, protocol, cwd, sshProfile, remoteUrl. Keyed per session.</span></div>
@@ -441,7 +441,7 @@
 <text x="1000" y="390" class="comp-sub" text-anchor="middle">Claude Code or other MCP-compatible clients</text>
 <text x="1000" y="403" class="comp-sub" text-anchor="middle">Connect to HTTP Bridge on localhost</text>
 <text x="1000" y="416" class="comp-sub" text-anchor="middle">run_command · read_output · send_input</text>
-<text x="1000" y="424" class="comp-tag" text-anchor="middle">MCP protocol over HTTP · localhost:port</text>
+<text x="1000" y="424" class="comp-tag" text-anchor="middle">stdio → mcp/server.js → HTTP bridge</text>
 
 <!-- Serial Device -->
 <rect x="828" y="444" width="344" height="70" rx="6" fill="#1c2128" stroke="#8b949e44"/>

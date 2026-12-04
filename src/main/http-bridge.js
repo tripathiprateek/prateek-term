@@ -472,6 +472,27 @@ let _logErr = (msg) => console.error('[MCP bridge]', msg);
 
 // ── Route handler ──────────────────────────────────────────────────────────
 
+/**
+ * Every per-session route answers an unknown id with the same 404, and used to
+ * do it in total silence. A client reporting "Session not found" therefore left
+ * nothing behind to diagnose: we could not tell a client asking for the wrong
+ * id from a bridge that had lost the right one — and when the client reaches us
+ * through a proxy, the id it believes it sent is not evidence of what arrived.
+ *
+ * Log both halves of the comparison, plus the raw request path, so one failing
+ * call is enough: `asked` is JSON-quoted to make whitespace, an empty string or
+ * a non-ASCII look-alike visible, and `held` lists what this bridge actually has.
+ */
+function sessionNotFound(res, req, route, id) {
+  const held = [...outputBuffers.keys()];
+  _logErr(
+    `[session lookup] ${route} rejected asked=${JSON.stringify(id)} ` +
+    `len=${String(id).length} url=${JSON.stringify(req.url)} ` +
+    `held=[${held.join(', ')}] (${held.length})`
+  );
+  return send(res, 404, { error: 'Session not found' });
+}
+
 async function handleRequest(req, res) {
   const url = req.url.split('?')[0].replace(/\/$/, '') || '/';
 
@@ -656,7 +677,7 @@ async function handleRequest(req, res) {
   const runParams = matchRoute('POST', '/sessions/:id/run', url, req.method);
   if (runParams) {
     const { id } = runParams;
-    if (!outputBuffers.has(id)) return send(res, 404, { error: 'Session not found' });
+    if (!outputBuffers.has(id)) return sessionNotFound(res, req, 'POST /sessions/:id/run', id);
     const body = await readBody(req);
     const cmd  = body.command || '';
     const timeoutMs = Math.min(body.timeout_ms || 30000, 120000);
@@ -676,7 +697,7 @@ async function handleRequest(req, res) {
   const inputParams = matchRoute('POST', '/sessions/:id/input', url, req.method);
   if (inputParams) {
     const { id } = inputParams;
-    if (!outputBuffers.has(id)) return send(res, 404, { error: 'Session not found' });
+    if (!outputBuffers.has(id)) return sessionNotFound(res, req, 'POST /sessions/:id/input', id);
     const body = await readBody(req);
     const data = body.data || '';
     if (_terminals.has(Number(id))) _writeInput(id, data);
@@ -688,7 +709,7 @@ async function handleRequest(req, res) {
   const outParams = matchRoute('GET', '/sessions/:id/output', url, req.method);
   if (outParams) {
     const { id } = outParams;
-    if (!outputBuffers.has(id)) return send(res, 404, { error: 'Session not found' });
+    if (!outputBuffers.has(id)) return sessionNotFound(res, req, 'GET /sessions/:id/output', id);
     const entry = outputBuffers.get(id);
     const output = stripAnsi(entry.buf);
     entry.buf = '';
@@ -699,7 +720,7 @@ async function handleRequest(req, res) {
   const delParams = matchRoute('DELETE', '/sessions/:id', url, req.method);
   if (delParams) {
     const { id } = delParams;
-    if (!outputBuffers.has(id)) return send(res, 404, { error: 'Session not found' });
+    if (!outputBuffers.has(id)) return sessionNotFound(res, req, 'DELETE /sessions/:id', id);
     if (_terminals.has(Number(id))) _killSession(id);
     else if (_serialConns.has(id)) _serialClose(id);
     outputBuffers.delete(id);
@@ -710,7 +731,7 @@ async function handleRequest(req, res) {
   const statusParams = matchRoute('GET', '/sessions/:id/status', url, req.method);
   if (statusParams) {
     const { id } = statusParams;
-    if (!outputBuffers.has(id)) return send(res, 404, { error: 'Session not found' });
+    if (!outputBuffers.has(id)) return sessionNotFound(res, req, 'GET /sessions/:id/status', id);
     const entry = outputBuffers.get(id);
     const alive = _terminals.has(Number(id)) || _serialConns.has(id);
     const bufTail = entry.buf.slice(-512);
